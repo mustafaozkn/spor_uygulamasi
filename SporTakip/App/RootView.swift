@@ -6,6 +6,7 @@ enum AppTab: Hashable { case workout, history, progress, programs, settings }
 struct RootView: View {
     @AppStorage(SettingsKey.theme) private var themeRaw = AppTheme.system.rawValue
     @State private var tab: AppTab = .workout
+    @Environment(\.modelContext) private var context
 
     var body: some View {
         TabView(selection: $tab) {
@@ -26,5 +27,10 @@ struct RootView: View {
                 .tag(AppTab.settings)
         }
         .preferredColorScheme((AppTheme(rawValue: themeRaw) ?? .system).colorScheme)
+        #if DEBUG
+        .task {
+            if SmokeTest.isRequested { SmokeTest.run(context: context) }
+        }
+        #endif
     }
 }
