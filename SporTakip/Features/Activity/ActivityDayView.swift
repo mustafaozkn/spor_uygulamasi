@@ -276,7 +276,7 @@ private struct StepsCard: View {
                     Button { onSheet(.customSteps) } label: { Label("Özel miktar", systemImage: "number") }
                     Button { onSheet(.durationSteps) } label: { Label("Yürüme süresinden", systemImage: "timer") }
                 } label: {
-                    Label("Diğer", systemImage: "plus")
+                    Label("Diğer", systemImage: "plus").lineLimit(1).fixedSize()
                 }
                 .buttonStyle(.bordered)
             }

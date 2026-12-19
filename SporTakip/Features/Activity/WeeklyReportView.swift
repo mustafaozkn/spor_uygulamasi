@@ -55,7 +55,7 @@ struct WeeklyReportView: View {
             .accessibilityLabel("Önceki hafta")
             Spacer()
             VStack(spacing: 2) {
-                Text("\(Fmt.day(r.weekStart)) – \(Fmt.day(r.weekEnd))").font(.headline)
+                Text(Fmt.week(r.weekStart)).font(.headline).lineLimit(1).minimumScaleFactor(0.8)
                 Text(r.isWeekComplete ? "Tamamlanmış hafta" : "Devam ediyor · \(r.analyzedDays) gün analiz edildi")
                     .font(.caption).foregroundStyle(.secondary)
             }
