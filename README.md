@@ -19,8 +19,14 @@ Gereksinimler: **Xcode 16 veya üzeri**, iOS 17+ iPhone.
    dinlenme sayacı). İkisinde de *Signing & Capabilities → Team* olarak aynı Apple ID'yi seç.
    Bundle ID'yi değiştirdiysen uzantınınkini de `<uygulama-id>.RestTimerWidget` yap.
 
+7. **Apple Health (isteğe bağlı):** Uygulama hedefinde *Signing & Capabilities* altında **HealthKit**
+   yetkisi `Config/SporTakip.entitlements` dosyasıyla tanımlıdır. Xcode imzalama sırasında bunu
+   kendiliğinden ekler; "HealthKit capability" uyarısı çıkarsa *+ Capability → HealthKit* ile ekle.
+   Uygulamada **Aktivite → profil simgesi → Apple Health verilerini kullan** ile okuma izni verilir.
+   İzin verilmezse uygulama manuel kayıtlarla çalışır.
+
 > Ücretsiz Apple hesabıyla yüklenen uygulamalar 7 gün sonra yeniden imzalanmalıdır (Xcode'dan tekrar Run).
-> Veriler silinmez; yine de düzenli **yedek** almanı öneririm (Ayarlar → Yedek al).
+> Veriler silinmez; yine de düzenli **yedek** almanı öneririm (Antrenman veya Aktivite ekranındaki ⚙︎ → Yedek al).
 
 ## Özellikler
 
@@ -70,10 +76,57 @@ Gereksinimler: **Xcode 16 veya üzeri**, iOS 17+ iPhone.
 - Core, esneme, hareketlilik rutinleri (uygulama içinde oluşturma veya JSON `category: "home"`)
 - Süre ve tekrar bazlı hareketler; ana A-B-C rotasyonunu ve aktif programı etkilemez
 
+**Günlük aktivite ve enerji** (Aktivite sekmesi)
+
+Amaç, o gün beslenmeyle alınması gereken kaloriyi tahmin etmektir. Ekranın üstünde üç değer durur:
+**tüketilmesi önerilen kalori**, **tahmini toplam harcama** ve **hedef açık**.
+
+- Profil: yaş, cinsiyet, boy, kilo, bel, meslek (masa başı / hareketli), günlük hareket seviyesi,
+  haftalık spor günü ve hedef (yağ kaybı / yağ azaltırken kas kazanımı / koruma / kas kazanımı).
+- Apple Health (isteğe bağlı, **yalnızca okuma**):
+  - Okunanlar: adım, mesafe, aktif ve dinlenme enerjisi, antrenmanlar, kilo, uyku.
+  - Uygulama açılınca son 14 gün yenilenir; geçmiş günler gerektiğinde okunur.
+  - Eksik veri sıfır sayılmaz.
+- Manuel tahmini adımlar:
+  - Hızlı ekleme +500, +1000, +2000; özel miktar; yürüme süresinden tahmin.
+  - Düzenlenebilir ve silinebilir.
+  - Health adımlarından ayrı gösterilir; toplam = Health + manuel.
+- Manuel spor kaydı:
+  - Türler: voleybol, halı saha, basketbol, yürüyüş, koşu, bisiklet, yüzme, tenis, core, esneme, diğer.
+  - Alanlar: süre, yoğunluk, isteğe bağlı saat, not, favoriler ve hızlı süreler.
+  - Bugün veya ileri bir gün için **planlanan** aktivite eklenebilir.
+- Bitirilen SporTakip antrenmanı otomatik enerji kaydı olur.
+  - Hesap süre, ölçülen set/dinlenme süresi, RIR ve kiloya dayanır; kaldırılan hacim kullanılmaz.
+  - Kcal elle düzeltilebilir.
+- Enerji: Mifflin-St Jeor BMR, Apple Health aktif/dinlenme enerjisi ya da adım/profil tahmini,
+  net MET ile aktiviteler, TEF.
+  - Kullanılan yöntem ve "Nasıl hesaplandı?" dökümü gösterilir.
+- **Mükerrer sayım yok:**
+  - Health aktif enerjisi kullanılıyorsa adımlar ve Health antrenmanları ayrıca eklenmez.
+  - Health antrenmanıyla eşleşen manuel kayıt "tekrar sayılmadı" olarak işaretlenir.
+  - Telefonsuz sporun adımları manuel adımlardan düşülür.
+- Gün bitmediyse hesap yalnızca o ana kadarki aktiviteye dayanmaz: günlük hareket son 14 günün
+  ortalamasıyla, planlanan sporlar eklenerek **gün sonuna öngörülür**.
+- Kalori hedefi: ölçülü açık (yağ kaybı %20 / en fazla 500, rekompozisyon %10 / en fazla 300).
+  - Tahmini spor kalorisinin bir kısmı hedefe eklenmez.
+  - Alt sınır BMR'dir.
+  - Haftalık ortalama harcama ve hedef gösterilir.
+- 2-4 haftalık **kilo, bel ve antrenman performansı** eğilimi:
+  - Hedefe göre ±100-150 kcal önerilir.
+  - **Yalnızca onaylarsan** uygulanır. Veri yetersizse hiçbir değişiklik yapılmaz.
+- İstatistikler (7/30/90 gün):
+  - Adımlar (Health/manuel) ve günlük ortalama
+  - Tahmini harcama ve hedef
+  - Antrenman ve dinlenme günleri, türe göre süre
+  - Kilo ve bel değişimi, haftalık ortalama enerji
+- **Tüm enerji değerleri tahminidir.** Apple Health'e hiçbir şey yazılmaz ve sağlık verisi hiçbir yere gönderilmez.
+
 **Veri**
 - Cihazda kalıcı saklama (SwiftData), tamamen çevrimdışı
 - Tam yedek alma / geri yükleme (geri yükleme öncesi otomatik güvenlik kopyası)
 - ChatGPT için son N günün performans verisini dışa aktarma + hazır prompt
+  (isteğe bağlı olarak profil, günlük adım/aktivite, tahmini enerji ve kalori hedefi; varsayılan kapalı)
+- Yedek formatı v3: profil, manuel adım ve aktiviteler dahil (Apple Health önbelleği yedeğe yazılmaz)
 - Açık / koyu / sistem teması, kg / lb birimi (veri her zaman kg saklanır)
 - Kaydetme hataları kullanıcıya bildirilir
 
@@ -92,10 +145,12 @@ SporTakip/
 │   ├── Rotation.swift        Sıralı rotasyon
 │   ├── Metrics.swift         Hacim, 1RM, rekorlar, biçimlendirme
 │   ├── BackupFormat.swift    Versiyonlu yedek ve performans export formatları
+│   ├── Energy.swift          BMR, MET, mükerrer sayım kuralları, günlük enerji, kalori hedefi, eğilim
 │   └── Equipment.swift
-├── Models/         SwiftData modelleri
-├── Services/       Import, antrenman, geçmiş, yedek, dinlenme sayacı
-├── Features/       Ekranlar (Home, Workout, History, Stats, Programs, Body, Settings)
+├── Models/         SwiftData modelleri (ActivityModels.swift: profil, Health önbelleği, manuel adım/aktivite)
+├── Services/       Import, antrenman, geçmiş, yedek, dinlenme sayacı,
+│                   HealthKitService (salt okunur), ActivityService, EnergyCalculationService
+├── Features/       Ekranlar (Home, Activity, Workout, History, Stats, Programs, Body, Settings)
 ├── Components/     Ortak UI parçaları
 └── Resources/      Varlıklar ve örnek program
 Shared/             Uygulama ve widget'ın ortak kodu (Live Activity tanımı)
@@ -103,7 +158,8 @@ RestTimerWidget/    Kilit ekranı / Dynamic Island dinlenme sayacı (WidgetKit u
 ```
 
 Yeni model alanlarının hepsi varsayılan değerli veya isteğe bağlıdır; SwiftData eski veritabanını
-otomatik (hafif) migrasyonla açar. Geliştirme planı: [`docs/DEVELOPMENT_PLAN.md`](docs/DEVELOPMENT_PLAN.md).
+otomatik (hafif) migrasyonla açar. Geliştirme planı: [`docs/DEVELOPMENT_PLAN.md`](docs/DEVELOPMENT_PLAN.md),
+aktivite ve enerji modülü: [`docs/ACTIVITY_ENERGY_PLAN.md`](docs/ACTIVITY_ENERGY_PLAN.md).
 
 Veri modeli üç katmanı birbirinden ayırır:
 

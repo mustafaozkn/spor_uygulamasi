@@ -776,7 +776,7 @@ enum IntegrationTests {
     static func activityBackup(_ ctx: ModelContext, _ c: Checker) throws {
         let service = ActivityService(context: ctx)
         let p = service.profile
-        p.weightKg = 81; p.goal = .fatLoss; p.calorieAdjustment = 100; p.healthKitEnabled = true
+        p.weightKg = 81; p.goalRaw = FitnessGoal.fatLoss.rawValue; p.calorieAdjustment = 100; p.healthKitEnabled = true
         p.favoriteKinds = [.volleyball, .tennis]
         let past = ActivityDay.add(-5, to: .now)
         service.addSteps(1500, on: past, source: .quick, note: "x")

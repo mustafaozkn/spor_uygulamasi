@@ -133,12 +133,12 @@ sıradaki gün `C`'dir; hafta değişince sıra sıfırlanmaz. Programdaki gün 
 ## Performans dışa aktarımı (ChatGPT'ye gönderim)
 
 Ayarlar → ChatGPT → *Performans verilerimi dışa aktar* seçeneği şu yapıda bir JSON üretir
-(`schema_version` 1.1; ağırlıklar Ayarlar'daki birimde, `weight_unit` alanında belirtilir):
+(`schema_version` 1.2; ağırlıklar Ayarlar'daki birimde, `weight_unit` alanında belirtilir):
 
 ```json
 {
   "export_type": "performance_summary",
-  "schema_version": "1.1",
+  "schema_version": "1.2",
   "period_days": 30,
   "weight_unit": "kg",
   "active_program": { "...": "program şeması ile aynı" },
@@ -170,3 +170,40 @@ Ayarlar → ChatGPT → *Performans verilerimi dışa aktar* seçeneği şu yap�
   ölçülen süreleri içerir. Ölçülmeyen aralıklar `unmeasured_gap_seconds` alanında ayrı tutulur;
   eski kayıtlar için tahmini değer ölçüm gibi gösterilmez.
 * `skipped_sets`: programda planlanıp yapılmayan çalışma setleri.
+
+### Aktivite ve enerji bölümü (1.2, isteğe bağlı)
+
+Ayarlar → ChatGPT → **Aktivite ve enerji verilerini ekle** açıksa dışa aktarıma şu alanlar eklenir.
+Bu seçenek varsayılan olarak kapalıdır. Uygulama veriyi hiçbir yere göndermez; metni kullanıcı kopyalar.
+
+```json
+{
+  "profile": { "age": 30, "sex": "male", "height_cm": 177, "weight_kg": 80, "waist_cm": 93,
+               "occupation": "desk", "activity_level": "sedentary", "training_days_per_week": "2-3",
+               "goal": "recomp", "bmr_kcal": 1761, "approved_calorie_adjustment": 0 },
+  "daily_activity": [
+    { "date": "2026-12-18", "day_complete": true,
+      "health_steps": 6200, "manual_steps_estimated": 1500, "total_steps_estimated": 7700,
+      "health_active_energy_kcal": 310, "health_resting_energy_kcal": 1740, "sleep_hours": 7.1,
+      "activities": [ { "type": "volleyball", "name": "Voleybol", "minutes": 90, "intensity": "moderate",
+                        "kcal": 360, "kcal_source": "estimated", "counted": "counted", "start_time": "19:00" } ],
+      "energy_method": "health", "estimated_tdee_kcal": 2740, "calorie_target_kcal": 2420,
+      "target_deficit_kcal": 320, "body_weight_kg": 80.2, "waist_cm": 92.5 }
+  ],
+  "weekly_averages": [ { "week_start": "2026-12-14", "days_with_data": 7, "avg_total_steps": 7400,
+                         "avg_estimated_tdee_kcal": 2610, "avg_calorie_target_kcal": 2330,
+                         "training_days": 4, "activity_minutes": 310 } ],
+  "energy_model": { "note": "Tüm enerji değerleri tahminidir...", "data_sources": ["..."], "rules": ["..."],
+                    "trend": "Kilo eğilimi: haftada -0.20 kg ..." }
+}
+```
+
+* **`health_*`** alanları Apple Health ölçümüdür. Veri yoksa alan **yazılmaz**, sıfır değildir.
+* **`manual_steps_estimated`:** Kullanıcının telefonsuz hareket için girdiği tahmini adımlar.
+* **`kcal_source`:** `measured` Apple Health'ten gelir, `estimated` uygulama tahminidir.
+* **`counted`** şu değerlerden birini alır:
+  * `counted`: Hesaba katıldı.
+  * `included_in_health_active_energy`: Apple Health aktif enerjisinin içinde, ayrıca eklenmedi.
+  * `excluded_duplicate_or_not_done`: Health antrenmanıyla eşleştiği ya da plan yapılmadığı için sayılmadı.
+  * `planned_projection`: Bugün için planlanan aktivite, gün sonu öngörüsüne katıldı.
+* **`day_complete: false`:** Gün henüz bitmemiştir. Bu durumda `estimated_tdee_kcal` gün sonu öngörüsüdür.
