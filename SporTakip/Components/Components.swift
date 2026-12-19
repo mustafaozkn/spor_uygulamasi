@@ -35,6 +35,51 @@ extension ButtonStyle where Self == SecondaryButtonStyle {
     static var secondary: SecondaryButtonStyle { SecondaryButtonStyle() }
 }
 
+/// Liste içinde az yer kaplayan ikincil düğme (ör. "Set ekle")
+struct CompactButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.footnote.weight(.semibold))
+            .frame(maxWidth: .infinity, minHeight: 36)
+            .foregroundStyle(Color.accentColor)
+            .background(Color.accentColor.opacity(configuration.isPressed ? 0.20 : 0.10),
+                        in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .contentShape(Rectangle())
+    }
+}
+
+extension ButtonStyle where Self == CompactButtonStyle {
+    static var compact: CompactButtonStyle { CompactButtonStyle() }
+}
+
+/// Antrenman başlığındaki küçük özet kutusu
+struct CompactStat: View {
+    var title: String
+    var value: String
+    var detail: String? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            HStack(spacing: 4) {
+                Text(title)
+                if let detail { Text("· \(detail)") }
+            }
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            Text(value)
+                .font(.headline.monospacedDigit())
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .accessibilityElement(children: .combine)
+    }
+}
+
 // MARK: - Kart
 
 struct Card<Content: View>: View {

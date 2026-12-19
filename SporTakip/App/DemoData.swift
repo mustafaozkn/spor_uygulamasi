@@ -105,7 +105,8 @@ enum DemoData {
         var t = s.startedAt.addingTimeInterval(120)
         if let first = s.sortedExercises.first {
             for set in first.sortedSets.prefix(3) {
-                set.weight = set.weight ?? (baseWeights[first.exerciseId] ?? 20) + 7.5
+                let base = (baseWeights[first.exerciseId] ?? 20) + 7.5
+                set.weight = set.kind == .warmup ? (base * 0.6 / 2.5).rounded() * 2.5 : (set.weight ?? base)
                 set.reps = set.kind == .warmup ? 10 : 12
                 set.rir = set.kind == .warmup ? nil : 2
                 service.startSet(set, at: t)

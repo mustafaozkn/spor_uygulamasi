@@ -72,6 +72,8 @@ struct WorkoutSessionView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .listSectionSpacing(.compact)
+        .environment(\.defaultMinListRowHeight, 32)
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle(session.dayName)
         .navigationBarTitleDisplayMode(.inline)
@@ -144,18 +146,18 @@ struct WorkoutSessionView: View {
     @ViewBuilder
     private var header: some View {
         if isLive {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 6) {
                 if !session.programName.isEmpty {
                     Text(session.programName).font(.caption).foregroundStyle(.secondary)
                 }
-                HStack(spacing: 10) {
+                HStack(spacing: 8) {
                     TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                        StatTile(title: "Süre", value: Metrics.clockText(Int(ctx.date.timeIntervalSince(session.startedAt))), systemImage: "clock")
+                        CompactStat(title: "Süre", value: Metrics.clockText(Int(ctx.date.timeIntervalSince(session.startedAt))),
+                                    detail: Fmt.time(session.startedAt))
                     }
-                    StatTile(title: "Set", value: "\(session.completedWorkingSets.count)/\(session.exercises.reduce(0) { $0 + $1.workingCount })")
-                    StatTile(title: "Hacim", value: Fmt.volume(session.totalVolume))
+                    CompactStat(title: "Set", value: "\(session.completedWorkingSets.count)/\(session.exercises.reduce(0) { $0 + $1.workingCount })")
+                    CompactStat(title: "Hacim", value: Fmt.volume(session.totalVolume))
                 }
-                Text("Başlangıç: \(Fmt.time(session.startedAt))").font(.caption).foregroundStyle(.secondary)
             }
             .listRowBackground(Color.clear)
             .listRowInsets(EdgeInsets())
@@ -291,11 +293,15 @@ struct ExerciseSection: View {
 
     var body: some View {
         Section {
+            header
+                .listRowSeparator(.hidden)
+                .listRowInsets(EdgeInsets(top: 10, leading: 14, bottom: 2, trailing: 8))
             ForEach(exercise.sortedSets) { set in
                 SetRowView(set: set, setNumber: number(for: set), previous: HistoryService.previousSet(for: set, in: previous),
                            showRIR: showRIR, allowStart: isLive && trackSetStart, focus: focus,
                            onCompleted: { completedSet in onSetCompleted(completedSet) },
                            onStarted: { started in onSetStarted(started) })
+                .listRowInsets(EdgeInsets(top: 3, leading: 14, bottom: 3, trailing: 8))
                 .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                     Button(role: .destructive) { service.delete(set) } label: { Label("Sil", systemImage: "trash") }
                 }
@@ -312,19 +318,18 @@ struct ExerciseSection: View {
                     Button(role: .destructive) { service.delete(set) } label: { Label("Seti sil", systemImage: "trash") }
                 }
             }
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Button { service.addSet(to: exercise, kind: .working) } label: {
-                    Label("Set", systemImage: "plus")
+                    Label("Set ekle", systemImage: "plus")
                 }
-                .buttonStyle(.secondary)
+                .buttonStyle(.compact)
                 Button { service.addSet(to: exercise, kind: .warmup) } label: {
                     Label("Isınma", systemImage: "flame")
                 }
-                .buttonStyle(.secondary)
+                .buttonStyle(.compact)
             }
             .listRowSeparator(.hidden)
-        } header: {
-            header
+            .listRowInsets(EdgeInsets(top: 4, leading: 14, bottom: 8, trailing: 14))
         }
         .task(id: "\(exercise.exerciseId)-\(unitRaw)") { loadPrevious() }
     }
@@ -354,21 +359,25 @@ struct ExerciseSection: View {
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .top) {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .center, spacing: 10) {
                 ExerciseThumbnail(exerciseId: exercise.exerciseId, name: exercise.name, muscleGroup: exercise.muscleGroup,
-                                  equipment: exercise.equipmentRaw, size: 44)
+                                  equipment: exercise.equipmentRaw, size: 36)
                     .onTapGesture { onProfile() }
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 1) {
                     Text(exercise.name)
-                        .font(.title3.weight(.bold))
+                        .font(.headline)
                         .foregroundStyle(.primary)
-                        .textCase(nil)
+                        .lineLimit(2)
+                    Text(targetLine)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
                     if let original = exercise.replacedExerciseId {
-                        Text("Değiştirildi (orijinal: \(original))").font(.caption2).foregroundStyle(.secondary).textCase(nil)
+                        Text("Yerine: \(ExerciseCatalog.entry(original)?.nameTR ?? original)").font(.caption2).foregroundStyle(.secondary)
                     }
                 }
-                Spacer()
+                Spacer(minLength: 0)
                 Menu {
                     Button { onReplace() } label: { Label("Alternatifle değiştir", systemImage: "arrow.triangle.swap") }
                     Button { onProfile() } label: { Label("Ekipman ayarları", systemImage: "slider.horizontal.3") }
@@ -380,19 +389,15 @@ struct ExerciseSection: View {
                     Button(role: .destructive) { showDeleteConfirm = true } label: { Label("Hareketi kaldır", systemImage: "trash") }
                 } label: {
                     Image(systemName: "ellipsis.circle.fill")
-                        .font(.title2)
+                        .font(.title3)
                         .symbolRenderingMode(.hierarchical)
-                        .frame(width: 44, height: 44)
+                        .frame(width: 40, height: 40)
                 }
                 .accessibilityLabel("Hareket seçenekleri")
             }
-            Text(targetLine)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .textCase(nil)
             if let setupLine {
                 Label(setupLine, systemImage: "slider.horizontal.3")
-                    .font(.footnote).foregroundStyle(.secondary).textCase(nil)
+                    .font(.caption).foregroundStyle(.secondary)
             }
             if let previous { previousLine(previous) }
             if isLive, let advice { suggestionCard(advice) }
@@ -401,8 +406,6 @@ struct ExerciseSection: View {
             }
             columnHeader
         }
-        .padding(.top, 8)
-        .textCase(nil)
         .alert("Hareket kaldırılsın mı?", isPresented: $showDeleteConfirm) {
             Button("Kaldır", role: .destructive) { service.delete(exercise) }
             Button("Vazgeç", role: .cancel) {}
@@ -427,9 +430,9 @@ struct ExerciseSection: View {
         }
         let date = p.session.map { Fmt.relative($0.startedAt) } ?? ""
         return Label("Önceki (\(date)): \(text)", systemImage: "clock.arrow.circlepath")
-            .font(.footnote)
+            .font(.caption)
             .foregroundStyle(.secondary)
-            .textCase(nil)
+            .lineLimit(2)
     }
 
     private func style(for d: ProgressionSuggestion.Decision) -> (String, Color) {
@@ -446,39 +449,45 @@ struct ExerciseSection: View {
     private func suggestionCard(_ a: ProgressionSuggestion) -> some View {
         let icon = style(for: a.decision).0
         let color = style(for: a.decision).1
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: icon).foregroundStyle(color).font(.title3)
-                Text(a.headline).font(.footnote).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 4)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .center, spacing: 6) {
+                Image(systemName: icon).foregroundStyle(color).font(.subheadline)
+                Text(a.headline).font(.caption).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 2)
+                if !a.reasons.isEmpty {
+                    Button { withAnimation { showReasons.toggle() } } label: {
+                        Image(systemName: showReasons ? "chevron.up.circle" : "info.circle")
+                            .font(.subheadline)
+                            .frame(width: 28, height: 28)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(color == .secondary ? Color.accentColor : color)
+                    .accessibilityLabel(showReasons ? "Gerekçeyi gizle" : "Neden?")
+                }
                 if a.hasWeightChange, let w = a.suggestedWeight {
                     Button(appliedSuggestion ? "Uygulandı" : "Uygula") {
                         service.applyWeight(w, to: exercise)
                         appliedSuggestion = true
                     }
                     .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
                     .tint(color)
                     .disabled(appliedSuggestion)
                     .accessibilityHint("Önerilen \(Fmt.weight(w)) ağırlığı tamamlanmamış çalışma setlerine yazar")
                 }
             }
-            if !a.reasons.isEmpty {
-                Button(showReasons ? "Gerekçeyi gizle" : "Neden?") { withAnimation { showReasons.toggle() } }
-                    .font(.caption.weight(.semibold))
-                    .buttonStyle(.plain)
-                    .foregroundStyle(color == .secondary ? Color.accentColor : color)
-                if showReasons {
-                    VStack(alignment: .leading, spacing: 3) {
-                        ForEach(a.reasons, id: \.self) { r in
-                            Text("• \(r)").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        }
+            if showReasons {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(a.reasons, id: \.self) { r in
+                        Text("• \(r)").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
         }
-        .padding(10)
-        .background(color.opacity(a.decision == .noData ? 0.06 : 0.12), in: RoundedRectangle(cornerRadius: 12))
-        .textCase(nil)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(color.opacity(a.decision == .noData ? 0.06 : 0.12), in: RoundedRectangle(cornerRadius: 10))
     }
 
     private var columnHeader: some View {
@@ -503,7 +512,7 @@ struct ExerciseSection: View {
         .minimumScaleFactor(0.7)
         .font(.caption2.weight(.bold))
         .foregroundStyle(.secondary)
-        .padding(.top, 6)
+        .padding(.top, 4)
     }
 }
 
@@ -511,12 +520,14 @@ struct ExerciseSection: View {
 
 enum SetRowLayout {
     static let spacing: CGFloat = 6
-    static let set: CGFloat = 26
-    static let weight: CGFloat = 62
-    static let reps: CGFloat = 52
+    static let set: CGFloat = 22
+    static let weight: CGFloat = 68
+    static let reps: CGFloat = 50
     static let side: CGFloat = 40
-    static let rir: CGFloat = 38
-    static let check: CGFloat = 44
+    static let rir: CGFloat = 36
+    static let check: CGFloat = 36
+    /// Giriş alanı yüksekliği (dokunma alanı satır yüksekliğiyle birlikte ~44 pt)
+    static let field: CGFloat = 36
 }
 
 struct SetRowView: View {
@@ -575,7 +586,7 @@ struct SetRowView: View {
     }
 
     private var rowContent: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: SetRowLayout.spacing) {
                 setNumberCell
                 previousCell
@@ -624,9 +635,9 @@ struct SetRowView: View {
     private var checkButton: some View {
         Button(action: toggleCompleted) {
             Image(systemName: self.set.isCompleted ? "checkmark.circle.fill" : "circle")
-                .font(.system(size: 30))
+                .font(.system(size: 26))
                 .foregroundStyle(self.set.isCompleted ? Color.green : Color.secondary)
-                .frame(width: SetRowLayout.check, height: 44)
+                .frame(width: SetRowLayout.check, height: SetRowLayout.field + 6)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -720,7 +731,7 @@ struct SetRowView: View {
                         Image(systemName: "play.fill").font(.system(size: 8)).foregroundStyle(Color.accentColor)
                     }
                 }
-                .frame(width: SetRowLayout.set, height: 44)
+                .frame(width: SetRowLayout.set, height: SetRowLayout.field)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -734,10 +745,21 @@ struct SetRowView: View {
         TextField(placeholder, text: text)
             .keyboardType(keyboard)
             .multilineTextAlignment(.center)
-            .font(.body.weight(.semibold).monospacedDigit())
-            .frame(width: width, height: 44)
-            .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10))
+            .font(.callout.weight(.semibold).monospacedDigit())
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .frame(width: width, height: SetRowLayout.field)
+            .background(fieldBackground(kind), in: RoundedRectangle(cornerRadius: 8))
+            .overlay {
+                if focus.wrappedValue == SetField(setUID: set.uid, kind: kind) {
+                    RoundedRectangle(cornerRadius: 8).strokeBorder(Color.accentColor, lineWidth: 1.5)
+                }
+            }
             .focused(focus, equals: SetField(setUID: set.uid, kind: kind))
+    }
+
+    private func fieldBackground(_ kind: SetField.Kind) -> Color {
+        set.isCompleted ? Color(.systemBackground).opacity(0.6) : Color(.tertiarySystemFill)
     }
 
     private func syncFromModel() {
