@@ -152,8 +152,7 @@ struct WorkoutSessionView: View {
                 }
                 HStack(spacing: 8) {
                     TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                        CompactStat(title: "Süre", value: Metrics.clockText(Int(ctx.date.timeIntervalSince(session.startedAt))),
-                                    detail: Fmt.time(session.startedAt))
+                        CompactStat(title: "Süre", value: Metrics.clockText(Int(ctx.date.timeIntervalSince(session.startedAt))))
                     }
                     CompactStat(title: "Set", value: "\(session.completedWorkingSets.count)/\(session.exercises.reduce(0) { $0 + $1.workingCount })")
                     CompactStat(title: "Hacim", value: Fmt.volume(session.totalVolume))
