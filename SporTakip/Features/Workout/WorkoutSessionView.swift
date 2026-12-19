@@ -537,8 +537,8 @@ struct SetRowView: View {
     @State private var hint: String?
 
     private var unit: WeightUnit { WeightUnit(rawValue: unitRaw) ?? .kg }
-    private var tracking: TrackingType { set.exercise?.tracking ?? .reps }
-    private var perSide: Bool { set.exercise?.perSide ?? false }
+    private var tracking: TrackingType { self.set.exercise?.tracking ?? .reps }
+    private var perSide: Bool { self.set.exercise?.perSide ?? false }
 
     /// Süre bazlı ve ağırlık gerektirmeyen hareketlerde ağırlık sütunu gizlenir
     static func showsWeight(_ se: SessionExercise) -> Bool {
