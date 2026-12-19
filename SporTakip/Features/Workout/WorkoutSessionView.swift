@@ -556,91 +556,116 @@ struct SetRowView: View {
         return out
     }
 
+    // Gövde, derleyicinin tip denetimini hızlı yapabilmesi için parçalara ayrıldı.
     var body: some View {
+        textToModelSync
+            .listRowBackground(rowBackground)
+            .onAppear(perform: syncFromModel)
+            .onChange(of: unitRaw) { _, _ in syncFromModel() }
+    }
+
+    private var rowBackground: Color {
+        if set.isCompleted { return Color.green.opacity(0.12) }
+        if set.startedAt != nil { return Color.accentColor.opacity(0.10) }
+        return Color(.secondarySystemGroupedBackground)
+    }
+
+    private var rowContent: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: SetRowLayout.spacing) {
                 setNumberCell
-                Button(action: copyPrevious) {
-                    Text(previous.map(Fmt.setText) ?? "–")
-                        .font(.footnote.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.6)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(previous.map { "Önceki: \(Fmt.setText($0)). Kopyalamak için dokun" } ?? "Önceki yok")
-
-                if let se = set.exercise, Self.showsWeight(se) {
-                    field($weightText, placeholder: previous?.weight.map(Fmt.num) ?? unit.symbol, kind: .weight,
-                          width: SetRowLayout.weight, keyboard: .decimalPad)
-                }
-                if tracking == .time {
-                    field($durationText, placeholder: durationPlaceholder, kind: .duration, width: SetRowLayout.reps, keyboard: .numberPad)
-                } else if perSide {
-                    field($leftText, placeholder: previous?.repsLeft.map(String.init) ?? "S", kind: .left, width: SetRowLayout.side, keyboard: .numberPad)
-                    field($rightText, placeholder: previous?.repsRight.map(String.init) ?? "S", kind: .right, width: SetRowLayout.side, keyboard: .numberPad)
-                } else {
-                    field($repsText, placeholder: previous?.reps.map(String.init) ?? repsPlaceholder,
-                          kind: .reps, width: SetRowLayout.reps, keyboard: .numberPad)
-                }
-                if showRIR {
-                    field($rirText, placeholder: "–", kind: .rir, width: SetRowLayout.rir, keyboard: .decimalPad)
-                }
-                Button(action: toggleCompleted) {
-                    Image(systemName: set.isCompleted ? "checkmark.circle.fill" : "circle")
-                        .font(.system(size: 30))
-                        .foregroundStyle(set.isCompleted ? Color.green : Color.secondary)
-                        .frame(width: SetRowLayout.check, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(set.isCompleted ? "Tamamlandı, geri almak için dokun" : "Seti tamamla")
+                previousCell
+                inputFields
+                checkButton
             }
             if let hint {
                 Text(hint).font(.caption).foregroundStyle(.red).padding(.leading, SetRowLayout.set + SetRowLayout.spacing)
             }
         }
-        .listRowBackground(set.isCompleted ? Color.green.opacity(0.12) : (set.startedAt != nil ? Color.accentColor.opacity(0.10) : Color(.secondarySystemGroupedBackground)))
-        .onAppear(perform: syncFromModel)
-        .onChange(of: unitRaw) { _, _ in syncFromModel() }
-        .onChange(of: set.weight) { _, new in
-            if !Self.same(UnitFormat.parseToKg(weightText, unit: unit), new) { weightText = new.map(Fmt.num) ?? "" }
+    }
+
+    private var previousCell: some View {
+        Button(action: copyPrevious) {
+            Text(previous.map(Fmt.setText) ?? "–")
+                .font(.footnote.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .onChange(of: set.reps) { _, new in if Int(repsText) != new { repsText = new.map(String.init) ?? "" } }
-        .onChange(of: set.repsLeft) { _, new in if Int(leftText) != new { leftText = new.map(String.init) ?? "" } }
-        .onChange(of: set.repsRight) { _, new in if Int(rightText) != new { rightText = new.map(String.init) ?? "" } }
-        .onChange(of: set.durationSeconds) { _, new in if Int(durationText) != new { durationText = new.map(String.init) ?? "" } }
-        .onChange(of: set.rir) { _, new in if WeightFormat.parse(rirText) != new { rirText = new.map(WeightFormat.string) ?? "" } }
-        .onChange(of: weightText) { _, new in
-            let v = UnitFormat.parseToKg(new, unit: unit)
-            if !Self.same(v, set.weight) { set.weight = v }
-            hint = nil
+        .buttonStyle(.plain)
+        .accessibilityLabel(previous.map { "Önceki: \(Fmt.setText($0)). Kopyalamak için dokun" } ?? "Önceki yok")
+    }
+
+    @ViewBuilder
+    private var inputFields: some View {
+        if let se = self.set.exercise, Self.showsWeight(se) {
+            field($weightText, placeholder: previous?.weight.map(Fmt.num) ?? unit.symbol, kind: .weight,
+                  width: SetRowLayout.weight, keyboard: .decimalPad)
         }
-        .onChange(of: repsText) { _, new in
-            let v = Int(new.trimmingCharacters(in: .whitespaces))
-            if v != set.reps { set.reps = v }
-            hint = nil
+        if tracking == .time {
+            field($durationText, placeholder: durationPlaceholder, kind: .duration, width: SetRowLayout.reps, keyboard: .numberPad)
+        } else if perSide {
+            field($leftText, placeholder: previous?.repsLeft.map(String.init) ?? "S", kind: .left, width: SetRowLayout.side, keyboard: .numberPad)
+            field($rightText, placeholder: previous?.repsRight.map(String.init) ?? "S", kind: .right, width: SetRowLayout.side, keyboard: .numberPad)
+        } else {
+            field($repsText, placeholder: previous?.reps.map(String.init) ?? repsPlaceholder,
+                  kind: .reps, width: SetRowLayout.reps, keyboard: .numberPad)
         }
-        .onChange(of: leftText) { _, new in
-            let v = Int(new.trimmingCharacters(in: .whitespaces))
-            if v != set.repsLeft { set.repsLeft = v }
-            hint = nil
+        if showRIR {
+            field($rirText, placeholder: "–", kind: .rir, width: SetRowLayout.rir, keyboard: .decimalPad)
         }
-        .onChange(of: rightText) { _, new in
-            let v = Int(new.trimmingCharacters(in: .whitespaces))
-            if v != set.repsRight { set.repsRight = v }
-            hint = nil
+    }
+
+    private var checkButton: some View {
+        Button(action: toggleCompleted) {
+            Image(systemName: self.set.isCompleted ? "checkmark.circle.fill" : "circle")
+                .font(.system(size: 30))
+                .foregroundStyle(self.set.isCompleted ? Color.green : Color.secondary)
+                .frame(width: SetRowLayout.check, height: 44)
+                .contentShape(Rectangle())
         }
-        .onChange(of: durationText) { _, new in
-            let v = Int(new.trimmingCharacters(in: .whitespaces))
-            if v != set.durationSeconds { set.durationSeconds = v }
-            hint = nil
-        }
-        .onChange(of: rirText) { _, new in
-            let v = WeightFormat.parse(new)
-            if v != set.rir { set.rir = v }
-        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(self.set.isCompleted ? "Tamamlandı, geri almak için dokun" : "Seti tamamla")
+    }
+
+    /// Model → metin (ör. klavye ± tuşları, önceki değeri kopyalama)
+    private var modelToTextSync: some View {
+        rowContent
+            .onChange(of: self.set.weight) { _, new in
+                if !Self.same(UnitFormat.parseToKg(weightText, unit: unit), new) { weightText = new.map(Fmt.num) ?? "" }
+            }
+            .onChange(of: self.set.reps) { _, new in if Int(repsText) != new { repsText = new.map(String.init) ?? "" } }
+            .onChange(of: self.set.repsLeft) { _, new in if Int(leftText) != new { leftText = new.map(String.init) ?? "" } }
+            .onChange(of: self.set.repsRight) { _, new in if Int(rightText) != new { rightText = new.map(String.init) ?? "" } }
+            .onChange(of: self.set.durationSeconds) { _, new in if Int(durationText) != new { durationText = new.map(String.init) ?? "" } }
+            .onChange(of: self.set.rir) { _, new in if WeightFormat.parse(rirText) != new { rirText = new.map(WeightFormat.string) ?? "" } }
+    }
+
+    /// Metin → model (kullanıcı girişi; birim kg'a çevrilir)
+    private var textToModelSync: some View {
+        modelToTextSync
+            .onChange(of: weightText) { _, new in applyWeight(new) }
+            .onChange(of: repsText) { _, new in applyInt(new, to: \.reps) }
+            .onChange(of: leftText) { _, new in applyInt(new, to: \.repsLeft) }
+            .onChange(of: rightText) { _, new in applyInt(new, to: \.repsRight) }
+            .onChange(of: durationText) { _, new in applyInt(new, to: \.durationSeconds) }
+            .onChange(of: rirText) { _, new in
+                let v = WeightFormat.parse(new)
+                if v != self.set.rir { self.set.rir = v }
+            }
+    }
+
+    private func applyWeight(_ text: String) {
+        let v = UnitFormat.parseToKg(text, unit: unit)
+        if !Self.same(v, set.weight) { set.weight = v }
+        hint = nil
+    }
+
+    private func applyInt(_ text: String, to keyPath: ReferenceWritableKeyPath<SetEntry, Int?>) {
+        let v = Int(text.trimmingCharacters(in: .whitespaces))
+        if v != set[keyPath: keyPath] { set[keyPath: keyPath] = v }
+        hint = nil
     }
 
     static func same(_ a: Double?, _ b: Double?) -> Bool {
