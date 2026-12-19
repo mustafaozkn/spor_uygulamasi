@@ -3,8 +3,10 @@ import Foundation
 /// Tam yedek dosyası. Veritabanı modellerinden bağımsız, versiyonlu bir format.
 public struct BackupFile: Codable {
     public static let formatName = "sportakip-backup"
-    /// v2: ekipman profili, ev rutinleri, set süreleri, süre/taraf bazlı takip (v1 dosyaları okunmaya devam eder)
-    public static let currentFormatVersion = 2
+    /// v2: ekipman profili, ev rutinleri, set süreleri, süre/taraf bazlı takip
+    /// v3: kullanıcı profili, manuel adımlar, aktiviteler (v1/v2 dosyaları okunmaya devam eder).
+    /// Apple Health verisi yedeğe yazılmaz; yalnızca kullanıcının girdiği veriler.
+    public static let currentFormatVersion = 3
 
     public var format: String = BackupFile.formatName
     public var formatVersion: Int = BackupFile.currentFormatVersion
@@ -13,9 +15,57 @@ public struct BackupFile: Codable {
     public var programs: [ProgramDTO]
     public var sessions: [SessionDTO]
     public var measurements: [MeasurementDTO]
+    // v3
+    public var profile: ProfileDTO?
+    public var manualSteps: [ManualStepDTO]?
+    public var activities: [ActivityDTO]?
 
-    public init(exportedAt: Date, exercises: [ExerciseDTO], programs: [ProgramDTO], sessions: [SessionDTO], measurements: [MeasurementDTO]) {
+    public init(exportedAt: Date, exercises: [ExerciseDTO], programs: [ProgramDTO], sessions: [SessionDTO], measurements: [MeasurementDTO],
+                profile: ProfileDTO? = nil, manualSteps: [ManualStepDTO]? = nil, activities: [ActivityDTO]? = nil) {
         self.exportedAt = exportedAt; self.exercises = exercises; self.programs = programs; self.sessions = sessions; self.measurements = measurements
+        self.profile = profile; self.manualSteps = manualSteps; self.activities = activities
+    }
+
+    public struct ProfileDTO: Codable, Equatable {
+        public var age: Int
+        public var sex: String
+        public var heightCm: Double
+        public var weightKg: Double
+        public var waistCm: Double?
+        public var activityLevel: String
+        public var occupation: String
+        public var goal: String
+        public var trainingDaysText: String
+        public var calorieAdjustment: Double
+        public var adjustmentUpdatedAt: Date?
+        public var healthKitEnabled: Bool
+        public var favoriteKinds: [String]
+    }
+
+    public struct ManualStepDTO: Codable, Equatable {
+        public var uid: UUID
+        public var date: Date
+        public var steps: Int
+        public var source: String
+        public var minutes: Int?
+        public var note: String
+    }
+
+    public struct ActivityDTO: Codable, Equatable {
+        public var uid: UUID
+        public var date: Date
+        public var startTime: Date?
+        public var minutes: Int
+        public var kind: String
+        public var intensity: String
+        public var kcalOverride: Double?
+        public var deviceWorn: Bool
+        public var isPlanned: Bool
+        public var note: String
+        public var source: String
+        public var sessionUID: UUID?
+        public var estimatedKcal: Double?
+        public var estimateNote: String
     }
 
     public struct ExerciseDTO: Codable {
@@ -211,7 +261,7 @@ public struct BackupFile: Codable {
 /// ChatGPT'ye analiz için gönderilecek performans özeti.
 public struct PerformanceExport: Codable {
     public var export_type = "performance_summary"
-    public var schema_version = "1.1"
+    public var schema_version = "1.2"
     public var generated_at: String
     public var period_days: Int
     public var weight_unit: String
@@ -220,6 +270,72 @@ public struct PerformanceExport: Codable {
     public var sessions: [Session]
     public var exercise_summaries: [ExerciseSummary]
     public var body_measurements: [Measurement]
+    // 1.2 – yalnızca kullanıcı "aktivite ve enerji verilerini ekle" seçeneğini açarsa
+    public var profile: Profile?
+    public var daily_activity: [DailyActivity]?
+    public var weekly_averages: [WeeklyAverage]?
+    public var energy_model: EnergyModel?
+
+    public struct Profile: Codable {
+        public var age: Int
+        public var sex: String
+        public var height_cm: Double
+        public var weight_kg: Double
+        public var waist_cm: Double?
+        public var occupation: String
+        public var activity_level: String
+        public var training_days_per_week: String
+        public var goal: String
+        public var bmr_kcal: Int
+        public var approved_calorie_adjustment: Int
+    }
+
+    public struct DailyActivity: Codable {
+        public var date: String
+        public var day_complete: Bool
+        public var health_steps: Int?
+        public var manual_steps_estimated: Int
+        public var total_steps_estimated: Int?
+        public var health_active_energy_kcal: Int?
+        public var health_resting_energy_kcal: Int?
+        public var sleep_hours: Double?
+        public var activities: [Activity]
+        public var energy_method: String
+        public var estimated_tdee_kcal: Int
+        public var calorie_target_kcal: Int
+        public var target_deficit_kcal: Int
+        public var body_weight_kg: Double?
+        public var waist_cm: Double?
+    }
+
+    public struct Activity: Codable {
+        public var type: String
+        public var name: String
+        public var minutes: Int
+        public var intensity: String?
+        public var kcal: Int
+        public var kcal_source: String
+        public var counted: String
+        public var planned: Bool?
+        public var start_time: String?
+    }
+
+    public struct WeeklyAverage: Codable {
+        public var week_start: String
+        public var days_with_data: Int
+        public var avg_total_steps: Int?
+        public var avg_estimated_tdee_kcal: Int
+        public var avg_calorie_target_kcal: Int
+        public var training_days: Int
+        public var activity_minutes: Int
+    }
+
+    public struct EnergyModel: Codable {
+        public var note: String
+        public var data_sources: [String]
+        public var rules: [String]
+        public var trend: String?
+    }
 
     public struct Session: Codable {
         public var date: String

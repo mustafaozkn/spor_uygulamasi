@@ -76,6 +76,7 @@ check((try? BackupFile.decode(data))?.measurements.first?.bodyWeight == 80, "bac
 check((try? BackupFile.decode(Data("{}".utf8))) == nil, "backup reject")
 // v2 testleri (V2Tests.swift)
 runV2Tests()
+runEnergyTests()
 
 // Örnek program dosyası geçerli olmalı
 let samplePath = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "SporTakip/Resources/sample_program.json"
