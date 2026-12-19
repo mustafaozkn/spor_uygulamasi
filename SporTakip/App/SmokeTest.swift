@@ -73,6 +73,7 @@ enum IntegrationTests {
         ("Health antrenmanı mükerrer sayılmaz", { try IntegrationTests.healthDuplicate($0, $1) }),
         ("yedek v3: profil ve aktiviteler", { try IntegrationTests.activityBackup($0, $1) }),
         ("dışa aktarım: aktivite ve enerji", { try IntegrationTests.activityExport($0, $1) }),
+        ("haftalık enerji raporu", { try IntegrationTests.weeklyEnergyReport($0, $1) }),
     ]
 
     static func makeContext() throws -> ModelContext {
@@ -813,6 +814,37 @@ enum IntegrationTests {
         _ = try BackupService(context: other).restore(try BackupFile.decode(try JSONSerialization.data(withJSONObject: v2)))
         c.check(((try? other.fetch(FetchDescriptor<ManualActivity>())) ?? []).count == 1 && ActivityService.profile(other).goal == .fatLoss,
                 "v2 yedeği aktivite verisini korur")
+    }
+
+    // MARK: 19) Haftalık rapor
+
+    static func weeklyEnergyReport(_ ctx: ModelContext, _ c: Checker) throws {
+        let service = ActivityService(context: ctx)
+        service.profile.healthKitEnabled = true
+        let lastWeek = ActivityDay.add(-7, to: CalendarHelper.startOfWeek(.now))
+        for i in 0..<7 {
+            let d = ActivityDay.add(i, to: lastWeek)
+            healthDay(ctx, d, steps: 6000 + Double(i) * 500, active: i == 3 ? nil : 350)
+            if i % 2 == 0 { service.addActivity(kind: .volleyball, on: d, minutes: 60, intensity: .moderate) }
+        }
+        // Planlanıp yapılmayan aktivite sayılmaz
+        service.addActivity(kind: .football, on: ActivityDay.add(1, to: lastWeek), minutes: 60, intensity: .high, isPlanned: true)
+        try ctx.save()
+        let energy = EnergyCalculationService(context: ctx)
+        let r = energy.weeklyReport(weekOf: lastWeek)
+        c.check(r.analyzedDays == 7 && r.isWeekComplete, "geçen hafta 7 tam gün: \(r.analyzedDays)")
+        c.check(r.trainingDays == 4 && r.restDays == 3, "spor günleri: \(r.trainingDays)")
+        c.check(r.minutesByKind.count == 1 && r.totalActivityMinutes == 240, "yalnızca yapılan voleybol: \(r.totalActivityMinutes)")
+        c.check(r.healthDays == 6, "Health enerjisi olmayan gün tahminle: \(r.healthDays)")
+        c.check((r.averageTrainingDayTDEE ?? 0) > (r.averageRestDayTDEE ?? 0), "antrenman günü harcaması daha yüksek")
+        c.check(r.nextWeekTarget != nil && (r.nextWeekTarget?.recommended ?? 0) < Int(r.averageTDEE ?? 0), "gelecek hafta önerisi (açık)")
+        let text = WeeklyReportBuilder.text(r, goal: .recomp, dayFormatter: Fmt.day)
+        c.check(text.contains("Ortalama günlük harcama") && text.contains("Voleybol"), "paylaşılabilir metin")
+        // Bu hafta: bugün ve gelecek günler ortalamaya girmez
+        let now = energy.weeklyReport(weekOf: .now)
+        let elapsed = ActivityDay.calendar.dateComponents([.day], from: CalendarHelper.startOfWeek(.now), to: ActivityDay.start(.now)).day ?? 0
+        c.check(now.analyzedDays == elapsed && !now.isWeekComplete, "bu hafta yalnızca tamamlanan günler: \(now.analyzedDays)/\(elapsed)")
+        c.check(now.previousAverageTDEE != nil, "önceki haftayla karşılaştırma")
     }
 
     // MARK: 18) Dışa aktarım

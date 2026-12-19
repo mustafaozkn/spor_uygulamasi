@@ -114,6 +114,13 @@ Amaç, o gün beslenmeyle alınması gereken kaloriyi tahmin etmektir. Ekranın 
 - 2-4 haftalık **kilo, bel ve antrenman performansı** eğilimi:
   - Hedefe göre ±100-150 kcal önerilir.
   - **Yalnızca onaylarsan** uygulanır. Veri yetersizse hiçbir değişiklik yapılmaz.
+- **Haftalık enerji raporu** (Aktivite → Haftalık enerji raporu):
+  - Geçmiş haftalar arasında gezilebilir; yalnızca tamamlanmış günler analiz edilir.
+  - Ortalama günlük harcama ve dağılımı (dinlenme, günlük hareket, spor, TEF), en yüksek/düşük gün.
+  - Antrenman ve dinlenme günlerinin ortalama harcaması, adım ve aktivite süreleri, önceki haftayla fark.
+  - Kilo ve bel değişimi, 2-4 haftalık eğilim yorumu.
+  - Gelecek hafta için önerilen günlük alım; veri yeterliyse antrenman ve dinlenme günü için ayrı.
+  - Az veri varsa önceki hafta da hesaba katılır; rapor metin olarak paylaşılabilir/kopyalanabilir.
 - İstatistikler (7/30/90 gün):
   - Adımlar (Health/manuel) ve günlük ortalama
   - Tahmini harcama ve hedef

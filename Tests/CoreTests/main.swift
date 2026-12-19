@@ -78,6 +78,7 @@ check((try? BackupFile.decode(Data("{}".utf8))) == nil, "backup reject")
 runV2Tests()
 runEnergyTests()
 runIllustrationTests()
+runWeeklyReportTests()
 
 // Örnek program dosyası geçerli olmalı
 let samplePath = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "SporTakip/Resources/sample_program.json"

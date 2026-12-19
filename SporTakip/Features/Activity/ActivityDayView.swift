@@ -87,6 +87,12 @@ struct ActivityDayView: View {
             WeeklyEnergyCard(weekly: weekly, trend: service.trend(), adjustment: profiles.first?.calorieAdjustment ?? 0,
                              onApply: { service.applyAdjustment($0) }, onReset: { service.resetAdjustment() })
             NavigationLink {
+                WeeklyReportView()
+            } label: {
+                Label("Haftalık enerji raporu", systemImage: "doc.text.magnifyingglass")
+            }
+            .buttonStyle(.secondary)
+            NavigationLink {
                 ActivityStatsView()
             } label: {
                 Label("Aktivite ve enerji istatistikleri", systemImage: "chart.bar.xaxis")

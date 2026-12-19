@@ -237,3 +237,49 @@ func runIllustrationTests() {
     check(sym("bilinmeyen_hareket", "Glutes") == "figure.strengthtraining.functional", "kas grubundan yedek")
     check(ExerciseIllustration.tint(muscleGroup: "Chest") == .red && ExerciseIllustration.tint(muscleGroup: "") == .indigo, "renk")
 }
+
+func runWeeklyReportTests() {
+    let cal = CalendarHelper.calendar
+    let monday = cal.date(from: DateComponents(year: 2026, month: 12, day: 7))!
+    func day(_ i: Int, tdee: Double, training: Bool, complete: Bool = true, steps: Double? = 7000, method: EnergyMethod = .health) -> ReportDay {
+        ReportDay(date: cal.date(byAdding: .day, value: i, to: monday)!, isComplete: complete, tdee: tdee, ree: 1760,
+                  movement: tdee - 1760 - (training ? 300 : 0) - tdee * 0.09, exercise: training ? 300 : 0,
+                  estimatedExercise: training ? 300 : 0, tef: tdee * 0.09, target: Int(tdee) - 300, steps: steps, method: method,
+                  isTrainingDay: training, minutesByKind: training ? [.volleyball: 90] : [:])
+    }
+    let p = ProfileData.initial
+    let bmr = EnergyMath.bmr(weightKg: 80, heightCm: 177, age: 30, sex: .male)
+    let week = [day(0, tdee: 2700, training: true), day(1, tdee: 2300, training: false), day(2, tdee: 2750, training: true),
+                day(3, tdee: 2350, training: false), day(4, tdee: 2300, training: false, steps: nil, method: .profile),
+                day(5, tdee: 2800, training: true), day(6, tdee: 2400, training: false)]
+    let prev = (0..<7).map { ReportDay(date: cal.date(byAdding: .day, value: $0 - 7, to: monday)!, isComplete: true, tdee: 2300, ree: 1760,
+                                       movement: 330, exercise: 0, tef: 210, target: 2070, steps: 5000, method: .health, isTrainingDay: false) }
+    let r = WeeklyReportBuilder.build(weekStart: monday, weekEnd: cal.date(byAdding: .day, value: 6, to: monday)!, days: week, previous: prev,
+                                      profile: p, bmr: bmr, adjustment: 0, weightChange: -0.3, waistChange: -0.5)
+    let avg = week.map(\.tdee).reduce(0, +) / 7
+    check(r.analyzedDays == 7 && r.isWeekComplete, "7 tam gün")
+    check(abs((r.averageTDEE ?? 0) - avg) < 0.01, "ortalama harcama")
+    check(r.trainingDays == 3 && r.restDays == 4, "antrenman/dinlenme günleri")
+    check(abs((r.averageTrainingDayTDEE ?? 0) - 2750) < 0.01 && abs((r.averageRestDayTDEE ?? 0) - 2337.5) < 0.01, "gün tipine göre ortalama")
+    check(r.highest?.tdee == 2800 && r.lowest?.tdee == 2300, "en yüksek/düşük")
+    check(r.stepDays == 6, "adım verisi olmayan gün ortalamaya girmez (sıfır sayılmaz)")
+    check(r.minutesByKind.first?.kind == .volleyball && r.totalActivityMinutes == 270, "aktivite süreleri")
+    check(r.healthDays == 6 && r.findings.contains { $0.contains("Apple Health enerji verisi olmadan") }, "tahmin edilen gün notu")
+    check(r.findings.contains { $0.contains("arttı") }, "önceki haftaya göre artış")
+    let expected = CalorieTargets.target(tdee: avg, bmr: bmr, sex: .male, goal: .recomp, estimatedExerciseKcal: 900.0 / 7).recommended
+    check(r.nextWeekTarget?.recommended == expected, "gelecek hafta önerisi = ortalama harcamadan hedef (\(String(describing: r.nextWeekTarget?.recommended)))")
+    check((r.nextWeekTrainingDayTarget ?? 0) > (r.nextWeekRestDayTarget ?? 0), "antrenman günü önerisi dinlenme gününden yüksek")
+    // Devam eden hafta: yalnızca tamamlanan günler; az veri → önceki haftayla harmanlanır
+    let partial = [day(0, tdee: 2700, training: true), day(1, tdee: 2300, training: false), day(2, tdee: 2000, training: false, complete: false)]
+    let pr = WeeklyReportBuilder.build(weekStart: monday, weekEnd: cal.date(byAdding: .day, value: 6, to: monday)!, days: partial, previous: prev,
+                                       profile: p, bmr: bmr, adjustment: 0, weightChange: nil, waistChange: nil)
+    check(pr.analyzedDays == 2 && !pr.isWeekComplete, "bugün analize girmez")
+    check(pr.findings.contains { $0.contains("önceki haftayla birlikte 9 güne") }, "az veri → harmanlama")
+    let blended = (2700.0 + 2300 + 2300 * 7) / 9
+    check(abs((pr.nextWeekTarget?.tdee ?? 0) - blended) < 0.01, "harmanlanmış temel")
+    let empty = WeeklyReportBuilder.build(weekStart: monday, weekEnd: monday, days: [], previous: [], profile: p, bmr: bmr,
+                                          adjustment: 0, weightChange: nil, waistChange: nil)
+    check(empty.averageTDEE == nil && empty.nextWeekTarget == nil, "veri yok → öneri yok")
+    let text = WeeklyReportBuilder.text(r, goal: .recomp, dayFormatter: { _ in "g" })
+    check(text.contains("Gelecek hafta önerilen günlük alım") && text.contains("tahminidir"), "rapor metni")
+}

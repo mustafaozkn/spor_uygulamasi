@@ -27,6 +27,10 @@ struct ActivityStatsView: View {
                 Text("90 gün").tag(90)
             }
             .pickerStyle(.segmented)
+            NavigationLink { WeeklyReportView() } label: {
+                Label("Haftalık enerji raporu", systemImage: "doc.text.magnifyingglass")
+            }
+            .buttonStyle(.secondary)
             StepsChartCard(days: days)
             EnergyChartCard(days: days)
             TrainingDaysCard(days: days)

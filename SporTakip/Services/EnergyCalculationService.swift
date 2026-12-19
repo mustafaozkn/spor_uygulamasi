@@ -174,6 +174,45 @@ struct EnergyCalculationService {
                                    projectedDays: ds.filter { $0.phase != .complete }.count)
     }
 
+    // MARK: Haftalık rapor
+
+    static func reportDay(_ d: EnergyDay) -> ReportDay {
+        let r = d.result
+        var minutes: [ActivityKind: Int] = [:]
+        let done = d.input.activities.filter { !$0.isPlanned }
+        for a in done { minutes[a.kind, default: 0] += a.minutes }
+        // Manuel kayıtla eşleşen Health antrenmanı ikinci kez sayılmaz
+        let matched = Set(ActivityMatcher.match(done, d.input.hkWorkouts).values)
+        for w in d.input.hkWorkouts where !matched.contains(w.id) { minutes[w.kind ?? .other, default: 0] += Int(w.minutes.rounded()) }
+        return ReportDay(date: d.date, isComplete: d.phase == .complete, tdee: r.tdee, ree: r.ree.kcal, movement: r.projectedMovement,
+                         exercise: r.exerciseKcal, estimatedExercise: r.estimatedExerciseKcal, tef: r.tef, target: d.target.recommended,
+                         steps: r.totalSteps, method: r.method, isTrainingDay: d.hasTraining, minutesByKind: minutes)
+    }
+
+    /// `weekStart` haftasının raporu (Pazartesi–Pazar). Gelecek günler ve bugün ortalamaya girmez.
+    func weeklyReport(weekOf date: Date) -> WeeklyReport {
+        let start = CalendarHelper.startOfWeek(date)
+        let end = ActivityDay.add(6, to: start)
+        let lastDay = min(end, ActivityDay.start(now))
+        let days = start <= lastDay ? self.days(from: start, to: lastDay).map(Self.reportDay) : []
+        let prevStart = ActivityDay.add(-7, to: start)
+        let previous = self.days(from: prevStart, to: ActivityDay.add(6, to: prevStart)).map(Self.reportDay)
+        func change(_ series: [DatedValue]) -> Double? {
+            guard series.count >= 2, let a = series.first, let b = series.last else { return nil }
+            return b.value - a.value
+        }
+        let to = ActivityDay.end(end)
+        let p = profile
+        let bmr = EnergyMath.bmr(weightKg: weightKg(on: lastDay), heightCm: p.heightCm, age: p.age, sex: p.sex)
+        // Eğilim yorumu yalnızca güncel (bu veya geçen) hafta için eklenir
+        let recent = ActivityDay.end(end) >= ActivityDay.add(-7, to: now)
+        return WeeklyReportBuilder.build(weekStart: start, weekEnd: end, days: days, previous: previous, profile: p.data, bmr: bmr,
+                                         adjustment: p.calorieAdjustment,
+                                         weightChange: change(weightSeries(from: start, to: to)),
+                                         waistChange: change(waistSeries(from: start, to: to)),
+                                         trendReasons: recent ? trend().reasons : [])
+    }
+
     // MARK: Eğilim (2-4 hafta)
 
     func performancePoints(from: Date) -> [PerformancePoint] {
