@@ -51,6 +51,8 @@ struct EnergyCalculationService {
                                                  sortBy: [SortDescriptor(\.date, order: .reverse)])
         d.fetchLimit = 1
         if let w = (try? context.fetch(d))?.first?.bodyWeight, w > 0 { return w }
+        // Apple Health kapalıysa önbellekteki eski Health kilosu kullanılmaz
+        guard profile.healthKitEnabled else { return profile.weightKg }
         var h = FetchDescriptor<DailyActivity>(predicate: #Predicate<DailyActivity> { $0.date < end && $0.hkBodyWeight != nil },
                                                sortBy: [SortDescriptor(\.date, order: .reverse)])
         h.fetchLimit = 1
@@ -64,7 +66,7 @@ struct EnergyCalculationService {
         var byDay: [String: DatedValue] = [:]
         for m in ms { if let w = m.bodyWeight { byDay[ActivityDay.key(m.date)] = DatedValue(date: m.date, value: w) } }
         let hk = (try? context.fetch(FetchDescriptor<DailyActivity>(predicate: #Predicate<DailyActivity> { $0.date >= from && $0.date < to }))) ?? []
-        for h in hk {
+        for h in hk where profile.healthKitEnabled {
             if let w = h.hkBodyWeight, byDay[h.dayKey] == nil { byDay[h.dayKey] = DatedValue(date: ActivityService.anchor(h.date), value: w) }
         }
         return byDay.values.sorted { $0.date < $1.date }

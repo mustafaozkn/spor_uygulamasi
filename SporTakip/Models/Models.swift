@@ -34,6 +34,8 @@ final class Exercise {
     var loadModeRaw: String = LoadMode.total.rawValue
     /// Form / teknik notları (`notes` ekipman notudur)
     var formNotes: String = ""
+    /// Kullanıcının eklediği hareket fotoğrafı (JPEG, küçültülmüş). nil → otomatik figür
+    @Attribute(.externalStorage) var imageData: Data? = nil
 
     init(exerciseId: String, name: String, muscleGroup: String = "", secondaryMuscles: [String] = [],
          equipment: Equipment = .other, notes: String = "", isCustom: Bool = false, createdAt: Date = .now) {

@@ -83,6 +83,9 @@ public struct BackupFile: Codable {
         public var seatSettings: String?
         public var loadMode: String?
         public var formNotes: String?
+        // v3
+        /// Kullanıcının eklediği hareket fotoğrafı (base64 JPEG)
+        public var imageBase64: String?
     }
 
     public struct ProgramDTO: Codable {

@@ -355,6 +355,9 @@ struct ExerciseSection: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .top) {
+                ExerciseThumbnail(exerciseId: exercise.exerciseId, name: exercise.name, muscleGroup: exercise.muscleGroup,
+                                  equipment: exercise.equipmentRaw, size: 44)
+                    .onTapGesture { onProfile() }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(exercise.name)
                         .font(.title3.weight(.bold))

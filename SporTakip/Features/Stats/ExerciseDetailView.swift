@@ -42,9 +42,12 @@ struct ExerciseListView: View {
             }
             ForEach(items) { item in
                 NavigationLink { ExerciseDetailView(exerciseId: item.id) } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(item.name)
-                        Text(item.detail).font(.caption).foregroundStyle(.secondary)
+                    HStack(spacing: 12) {
+                        ExerciseThumbnail(exerciseId: item.id, name: item.name, size: 36)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.name)
+                            Text(item.detail).font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                 }
             }
@@ -124,7 +127,11 @@ struct ExerciseDetailView: View {
         List {
             Section {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(exercise?.name ?? performances.first?.name ?? exerciseId).font(.title2.weight(.bold))
+                    HStack(spacing: 12) {
+                        ExerciseThumbnail(exerciseId: exerciseId, name: performances.first?.name ?? "",
+                                          muscleGroup: performances.first?.muscleGroup ?? "", size: 64)
+                        Text(exercise?.name ?? performances.first?.name ?? exerciseId).font(.title2.weight(.bold))
+                    }
                     HStack(spacing: 6) {
                         Pill(text: exercise?.equipment.displayName ?? "–", color: .secondary)
                         Pill(text: MuscleNames.display(exercise?.muscleGroup ?? performances.first?.muscleGroup ?? ""), color: .secondary)

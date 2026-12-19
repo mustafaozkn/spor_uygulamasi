@@ -204,7 +204,7 @@ private struct EnergyHeroCard: View {
     var body: some View {
         Card {
             HStack {
-                Text("Bugünkü kalori hedefi").font(.headline)
+                Text(ActivityDay.isSameDay(energy.date, .now) ? "Bugünkü kalori hedefi" : "Kalori hedefi · \(Fmt.dayTitle(energy.date))").font(.headline)
                 Spacer()
                 Pill(text: "tahmini", color: .orange)
             }

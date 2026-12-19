@@ -1,6 +1,7 @@
 #if DEBUG
 import Foundation
 import SwiftData
+import UIKit
 
 /// Yalnızca DEBUG derlemesinde, başlatma argümanlarıyla çalışan kontroller (CI kullanır):
 ///  - `-SporTakipSmokeTest`: Entegrasyon testleri. Her senaryo kendi **bellek içi** veritabanında
@@ -545,6 +546,14 @@ enum IntegrationTests {
         guard let lp = HistoryService.exercise("leg_press", ctx) else { throw TestFailure("leg press yok") }
         lp.seatSettings = "Koltuk 5"; lp.availableWeights = [90, 100, 110]; lp.incrementOverride = 5
         lp.loadMode = .total; lp.formNotes = "Dizler içe çökmesin"
+        // Hareket fotoğrafı: büyük görsel küçültülüp saklanır ve yedekte korunur
+        let big = UIGraphicsImageRenderer(size: CGSize(width: 1600, height: 1200)).image { ctx in
+            UIColor.systemBlue.setFill(); ctx.fill(CGRect(x: 0, y: 0, width: 1600, height: 1200))
+        }
+        let prepared = ExerciseImageProcessing.prepare(big.pngData() ?? Data())
+        let preparedSize = prepared.flatMap(UIImage.init(data:))?.size ?? .zero
+        c.check(preparedSize.width <= 800 && preparedSize.height <= 600 && preparedSize.width > 0, "fotoğraf küçültülmeli: \(preparedSize)")
+        lp.imageData = prepared
         let service = WorkoutService(context: ctx)
         let s = service.start(day: program.days[0])
         let se = s.sortedExercises[0]
@@ -567,6 +576,8 @@ enum IntegrationTests {
         let lp2 = HistoryService.exercise("leg_press", other)
         c.check(lp2?.seatSettings == "Koltuk 5" && lp2?.availableWeights == [90, 100, 110] && lp2?.incrementOverride == 5, "ekipman profili")
         c.check(lp2?.formNotes == "Dizler içe çökmesin", "form notu")
+        c.check(lp2?.imageData != nil && lp2?.imageData == prepared, "hareket fotoğrafı yedekte korunur")
+        c.check(HistoryService.exercise("machine_chest_press", other)?.imageData == nil, "fotoğrafsız hareket nil kalır")
         let se2 = HistoryService.performances(of: "leg_press", other).first
         let set2 = se2?.sortedSets.first { $0.isCompleted }
         c.check(se2?.perSide == true && set2?.repsLeft == 10 && set2?.repsRight == 9, "taraf bazlı set")
@@ -861,6 +872,7 @@ enum MigrationCheck {
         c.check(program?.nextDay?.dayId == "A", "rotasyon: \(program?.nextDay?.dayId ?? "-")")
         c.check(ProgramImporter.activeProgram(ctx)?.programId == "full_body_abc", "aktif program bulunmalı")
         c.check(HistoryService.exercise("leg_press", ctx)?.availableWeights == [], "ekipman profili varsayılanı")
+        c.check(HistoryService.exercise("leg_press", ctx)?.imageData == nil, "fotoğraf alanı varsayılan nil")
         let measurements = (try? ctx.fetch(FetchDescriptor<BodyMeasurement>())) ?? []
         c.check(measurements.count == 1 && measurements.first?.bodyWeight == 82.5, "vücut ölçüsü")
 

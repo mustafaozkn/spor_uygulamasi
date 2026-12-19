@@ -126,9 +126,12 @@ struct ProgramDetailView: View {
                 ForEach(version.sortedDays) { day in
                     Section("\(day.dayId) · \(day.name)") {
                         ForEach(day.sortedExercises) { te in
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(te.name).font(.subheadline.weight(.semibold))
-                                Text(templateLine(te)).font(.caption).foregroundStyle(.secondary)
+                            HStack(spacing: 12) {
+                                ExerciseThumbnail(exerciseId: te.exerciseId, name: te.name, muscleGroup: te.muscleGroup, size: 36)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(te.name).font(.subheadline.weight(.semibold))
+                                    Text(templateLine(te)).font(.caption).foregroundStyle(.secondary)
+                                }
                             }
                         }
                     }

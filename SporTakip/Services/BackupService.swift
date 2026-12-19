@@ -13,7 +13,8 @@ struct BackupService {
                                    secondaryMuscles: $0.secondaryMuscles, equipment: $0.equipmentRaw, notes: $0.notes,
                                    isCustom: $0.isCustom, createdAt: $0.createdAt,
                                    incrementOverride: $0.incrementOverride, availableWeights: $0.availableWeights,
-                                   seatSettings: $0.seatSettings, loadMode: $0.loadModeRaw, formNotes: $0.formNotes)
+                                   seatSettings: $0.seatSettings, loadMode: $0.loadModeRaw, formNotes: $0.formNotes,
+                                   imageBase64: $0.imageData?.base64EncodedString())
         }
         let programs = ((try? context.fetch(FetchDescriptor<Program>())) ?? []).map { p in
             BackupFile.ProgramDTO(uid: p.uid, programId: p.programId, name: p.name, summary: p.summary, weightUnit: p.weightUnit,
@@ -137,6 +138,7 @@ struct BackupService {
                 ex.seatSettings = e.seatSettings ?? ""
                 ex.loadModeRaw = e.loadMode ?? LoadMode.total.rawValue
                 ex.formNotes = e.formNotes ?? ""
+                ex.imageData = e.imageBase64.flatMap { Data(base64Encoded: $0) }
                 context.insert(ex)
             }
             for p in file.programs {

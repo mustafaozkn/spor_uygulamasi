@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftData
 import SwiftUI
 
@@ -25,6 +26,8 @@ struct ExerciseProfileView: View {
     @State private var rangeTo = ""
     @State private var rangeStep = ""
     @State private var loaded = false
+    @State private var imageData: Data?
+    @State private var photoItem: PhotosPickerItem?
 
     private var unit: WeightUnit { AppSettings.unit }
 
@@ -32,6 +35,31 @@ struct ExerciseProfileView: View {
         NavigationStack {
             Form {
                 if let ex = exercise {
+                    Section {
+                        HStack(spacing: 16) {
+                            ExerciseThumbnail(exerciseId: ex.exerciseId, size: 88, overrideImage: imageData)
+                            VStack(alignment: .leading, spacing: 8) {
+                                PhotosPicker(selection: $photoItem, matching: .images) {
+                                    Label(imageData == nil ? "Fotoğraf ekle" : "Fotoğrafı değiştir", systemImage: "photo")
+                                }
+                                if imageData != nil {
+                                    Button("Fotoğrafı kaldır", role: .destructive) { imageData = nil; photoItem = nil }
+                                }
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                    } header: { Text("Görsel") } footer: {
+                        Text("Fotoğraf eklemezsen harekete ve kas grubuna göre bir figür gösterilir. Fotoğraf yalnızca bu cihazda (ve yedekte) saklanır.")
+                    }
+                    .onChange(of: photoItem) { _, item in
+                        guard let item else { return }
+                        Task {
+                            if let raw = try? await item.loadTransferable(type: Data.self),
+                               let prepared = ExerciseImageProcessing.prepare(raw) {
+                                imageData = prepared
+                            }
+                        }
+                    }
                     Section {
                         LabeledContent("Hareket", value: ex.name)
                         LabeledContent("Ekipman", value: ex.equipment.displayName)
@@ -126,6 +154,7 @@ struct ExerciseProfileView: View {
         loadMode = ex.loadMode
         equipmentNotes = ex.notes
         formNotes = ex.formNotes
+        imageData = ex.imageData
     }
 
     private func addRange() {
@@ -143,6 +172,7 @@ struct ExerciseProfileView: View {
         ex.loadMode = loadMode
         ex.notes = equipmentNotes.trimmingCharacters(in: .whitespacesAndNewlines)
         ex.formNotes = formNotes.trimmingCharacters(in: .whitespacesAndNewlines)
+        if ex.imageData != imageData { ex.imageData = imageData }
         if Persistence.save(context, "Ekipman ayarı") {
             onSaved?(ex)
             dismiss()

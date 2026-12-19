@@ -222,3 +222,18 @@ func runEnergyTests() {
     check(back?.profile == file.profile && back?.manualSteps == file.manualSteps && back?.activities == file.activities, "v3 yedek gidiş-dönüş")
     check(BackupFile.currentFormatVersion == 3, "format v3")
 }
+
+func runIllustrationTests() {
+    func sym(_ id: String, _ m: String = "") -> String { ExerciseIllustration.style(exerciseId: id, muscleGroup: m).symbol }
+    check(sym("leg_press", "Quadriceps") == "figure.strengthtraining.functional", "leg press → bacak figürü")
+    check(sym("machine_chest_press", "Chest") == "figure.strengthtraining.traditional", "chest press")
+    check(sym("lat_pulldown", "Back") == "figure.rower", "pulldown → çekiş")
+    check(sym("cable_crunch", "Core") == "figure.core.training", "crunch 'run' ile karışmaz")
+    check(sym("narrow_grip_bench_press", "Chest") == "figure.strengthtraining.traditional", "narrow 'row' ile karışmaz")
+    check(sym("leg_curl", "Hamstrings") == "figure.strengthtraining.functional", "leg curl bacak")
+    check(sym("dumbbell_bicep_curl", "Biceps") == "dumbbell.fill", "biceps curl")
+    check(sym("plank", "Core") == "figure.core.training", "plank")
+    check(sym("kedi_deve") == "figure.flexibility", "esneme")
+    check(sym("bilinmeyen_hareket", "Glutes") == "figure.strengthtraining.functional", "kas grubundan yedek")
+    check(ExerciseIllustration.tint(muscleGroup: "Chest") == .red && ExerciseIllustration.tint(muscleGroup: "") == .indigo, "renk")
+}

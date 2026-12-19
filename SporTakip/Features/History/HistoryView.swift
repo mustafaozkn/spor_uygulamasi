@@ -123,6 +123,7 @@ struct HistoryView: View {
 
 struct SessionDetailView: View {
     @Bindable var session: WorkoutSession
+    @Environment(\.modelContext) private var context
     @State private var editing = false
 
     var body: some View {
@@ -175,7 +176,11 @@ struct SessionDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                NavigationLink { WorkoutSessionView(session: session, isLive: false) } label: { Text("Düzenle") }
+                NavigationLink {
+                    WorkoutSessionView(session: session, isLive: false)
+                        // Düzenlenen antrenmanın enerji kaydı yeniden hesaplanır (elle düzeltilmiş kcal korunur)
+                        .onDisappear { ActivityService(context: context).syncWorkout(session) }
+                } label: { Text("Düzenle") }
             }
         }
     }
