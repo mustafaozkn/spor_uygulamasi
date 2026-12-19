@@ -40,7 +40,8 @@ final class RestTimer {
 
     func remaining(at now: Date = .now) -> Int {
         guard let endDate else { return 0 }
-        return max(0, Int(endDate.timeIntervalSince(now).rounded(.up)))
+        // Kaydedip geri yüklerken oluşan mikro-saniye kaymaları bir saniye fazla göstermesin
+        return max(0, Int((endDate.timeIntervalSince(now) - 0.001).rounded(.up)))
     }
 
     func progress(at now: Date = .now) -> Double {
