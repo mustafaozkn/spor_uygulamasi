@@ -54,6 +54,8 @@ struct ImportProgramView: View {
         }
     }
 
+    private var trimmedIsEmpty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
     private var inputForm: some View {
         Form {
             if let target {
@@ -73,13 +75,7 @@ struct ImportProgramView: View {
                 }
                 .listRowInsets(EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8))
             }
-            Section("JSON metni") {
-                TextEditor(text: $text)
-                    .font(.system(.caption, design: .monospaced))
-                    .frame(minHeight: 220)
-                    .autocorrectionDisabled()
-                    .textInputAutocapitalization(.never)
-            }
+            // Hatalar metnin ÜSTÜNDE gösterilir; uzun JSON'da aşağı kaydırmak gerekmez.
             if let result, !result.errors.isEmpty {
                 Section {
                     ForEach(result.errors) { issue in
@@ -93,17 +89,56 @@ struct ImportProgramView: View {
                 } header: {
                     Label("\(result.errors.count) hata bulundu", systemImage: "xmark.octagon.fill").foregroundStyle(.red)
                 } footer: {
-                    Text("Hiçbir veri değiştirilmedi. Hataları düzeltip tekrar doğrulayın.")
+                    Text("Hiçbir veri değiştirilmedi. Metni düzeltip tekrar doğrulayın ya da ChatGPT'den düzeltilmiş JSON isteyin.")
                 }
             }
             Section {
-                Button("Doğrula ve ön izle") { validate() }
-                    .buttonStyle(.primary)
-                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
+                // Sabit yükseklik: uzun metin kutunun içinde kayar, sayfanın kaydırılmasını engellemez.
+                TextEditor(text: $text)
+                    .font(.system(.caption2, design: .monospaced))
+                    .frame(height: 200)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+            } header: {
+                Text("JSON metni")
+            } footer: {
+                if !trimmedIsEmpty {
+                    HStack {
+                        Text("\(text.count) karakter")
+                        Spacer()
+                        Button("Temizle", role: .destructive) { text = ""; result = nil }
+                            .font(.footnote)
+                    }
+                }
             }
         }
+        .scrollDismissesKeyboard(.interactively)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Doğrula") { hideKeyboard(); validate() }
+                    .fontWeight(.semibold)
+                    .disabled(trimmedIsEmpty)
+            }
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("Klavyeyi kapat") { hideKeyboard() }
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            Button { hideKeyboard(); validate() } label: {
+                Label("Doğrula ve ön izle", systemImage: "checkmark.seal")
+            }
+            .buttonStyle(.primary)
+            .disabled(trimmedIsEmpty)
+            .opacity(trimmedIsEmpty ? 0.5 : 1)
+            .padding(.horizontal)
+            .padding(.vertical, 8)
+            .background(.bar)
+        }
+    }
+
+    private func hideKeyboard() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
     private func validate() {
@@ -214,13 +249,22 @@ struct ImportPreviewView: View {
             }
 
             Section {
-                Button(action: save) { Label("Kaydet", systemImage: "checkmark") }
-                    .buttonStyle(.primary)
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
-                Button("Geri dön ve düzenle", action: onBack)
+                Button("Geri dön ve JSON'u düzenle", action: onBack)
                     .frame(maxWidth: .infinity)
             }
+        }
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Kaydet", action: save).fontWeight(.semibold)
+            }
+        }
+        // Kaydet butonu her zaman ekranın altında görünür
+        .safeAreaInset(edge: .bottom) {
+            Button(action: save) { Label("Kaydet", systemImage: "checkmark") }
+                .buttonStyle(.primary)
+                .padding(.horizontal)
+                .padding(.vertical, 8)
+                .background(.bar)
         }
         .onAppear {
             links = ProgramImporter(context: context).linkInfo(for: draft)
