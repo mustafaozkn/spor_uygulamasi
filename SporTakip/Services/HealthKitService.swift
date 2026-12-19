@@ -56,7 +56,7 @@ final class HealthKitService {
 
     /// Son `days` günü (bugün dahil) okuyup önbelleğe yazar. Profilde Apple Health kapalıysa hiçbir şey yapmaz.
     func sync(context: ModelContext, days: Int = 14, endingAt end: Date = .now) async {
-        guard ActivityService.profile(context).healthKitEnabled, isAvailable, !isSyncing else { return }
+        guard !DemoMode.isActive, ActivityService.profile(context).healthKitEnabled, isAvailable, !isSyncing else { return }
         isSyncing = true
         defer { isSyncing = false }
         let from = ActivityDay.add(-(days - 1), to: end)

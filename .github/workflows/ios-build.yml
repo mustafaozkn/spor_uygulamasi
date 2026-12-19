@@ -12,6 +12,8 @@ env:
 jobs:
   build:
     runs-on: macos-15
+    permissions:
+      contents: write   # ekran görüntülerini "screenshots" dalına yüklemek için
     steps:
       - uses: actions/checkout@v4
         with:
@@ -84,3 +86,42 @@ jobs:
           sleep 3
           xcrun simctl io "$UDID" screenshot smoke.png || true
           if [ "$(echo "$RESULT" | head -1)" != "OK" ]; then echo "::error title=Integration tests::$(echo "$RESULT" | tr '\n' '|')"; exit 1; fi
+      - name: Screenshots (demo mode)
+        if: github.event_name == 'push'
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          BUNDLE=com.mustafaozkn.SporTakip
+          UDID=$(xcrun simctl list devices booted -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for v in d.values() for x in v))")
+          xcrun simctl status_bar "$UDID" override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3 || true
+          mkdir -p screenshots
+          shot() {
+            xcrun simctl ui "$UDID" appearance "$1"
+            xcrun simctl terminate "$UDID" "$BUNDLE" > /dev/null 2>&1 || true
+            xcrun simctl launch "$UDID" "$BUNDLE" -SporTakipDemo "$3" > /dev/null
+            sleep 10
+            xcrun simctl io "$UDID" screenshot "screenshots/$2.png" > /dev/null
+          }
+          n=1
+          for s in home activity workout report stats exercise history progress programs addActivity profile; do
+            shot light "$(printf %02d $n)-$s" "$s"; n=$((n+1))
+          done
+          shot dark "$(printf %02d $n)-activity-dark" activity; n=$((n+1))
+          shot dark "$(printf %02d $n)-report-dark" report; n=$((n+1))
+          shot dark "$(printf %02d $n)-workout-dark" workout
+          xcrun simctl ui "$UDID" appearance light
+          ls -la screenshots
+      - name: Publish screenshots
+        if: github.event_name == 'push'
+        continue-on-error: true
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$(ls screenshots/*.png 2>/dev/null)"
+          cd screenshots
+          printf '# SporTakip ekran görüntüleri\n\nDemo modu (örnek veri), commit %s\n' "${GITHUB_SHA::7}" > README.md
+          git init -q -b screenshots
+          git add .
+          git -c user.name="github-actions" -c user.email="github-actions@users.noreply.github.com" commit -q -m "Ekran görüntüleri ${GITHUB_SHA::7}"
+          git push -f -q "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" screenshots
