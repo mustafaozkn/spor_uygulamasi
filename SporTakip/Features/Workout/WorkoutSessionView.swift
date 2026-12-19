@@ -88,7 +88,8 @@ struct WorkoutSessionView: View {
             }
         }
         .sheet(item: $replaceTarget) { se in
-            ExercisePickerView(title: "Alternatifle değiştir", suggestedIds: se.alternatives, excludeId: se.exerciseId) { ex in
+            ExercisePickerView(title: "Alternatifle değiştir", suggestedIds: se.alternatives, excludeId: se.exerciseId,
+                               muscleGroup: se.muscleGroup) { ex in
                 service.replace(se, with: ex)
             }
         }

@@ -351,6 +351,16 @@ struct WorkoutService {
         return ex
     }
 
+    /// Kütüphanedeki hareketi kullanıcının hareketlerine ekler (zaten varsa mevcut kaydı döndürür).
+    func exercise(fromCatalog e: CatalogExercise) -> Exercise {
+        if let existing = HistoryService.exercise(e.id, context) { return existing }
+        let ex = Exercise(exerciseId: e.id, name: e.nameEN, muscleGroup: e.muscleGroup,
+                          secondaryMuscles: e.secondaryMuscles, equipment: e.equipment)
+        context.insert(ex)
+        Persistence.save(context)
+        return ex
+    }
+
     static func slug(_ s: String) -> String {
         let map: [Character: String] = ["ç": "c", "ğ": "g", "ı": "i", "İ": "i", "ö": "o", "ş": "s", "ü": "u"]
         var out = ""

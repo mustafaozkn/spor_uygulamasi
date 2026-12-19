@@ -30,7 +30,7 @@ struct ExerciseListView: View {
                         detail: "\(ex?.equipment.displayName ?? "") · \(v.count) antrenman · son \(Fmt.relative(v.last))",
                         count: v.count, last: v.last)
         }
-        .filter { search.isEmpty || ProgramImporter.normalize($0.name).contains(ProgramImporter.normalize(search)) }
+        .filter { search.isEmpty || ExerciseSearch.matches(query: search, name: $0.name, exerciseId: $0.id) > 0 }
         .sorted { $0.last > $1.last }
     }
 

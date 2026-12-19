@@ -244,7 +244,7 @@ struct ExerciseCatalogView: View {
 
     var body: some View {
         List {
-            ForEach(exercises.filter { search.isEmpty || ProgramImporter.normalize($0.name).contains(ProgramImporter.normalize(search)) }) { ex in
+            ForEach(exercises.filter { search.isEmpty || ExerciseSearch.matches(query: search, name: $0.name, exerciseId: $0.exerciseId, muscleGroup: $0.muscleGroup) > 0 }) { ex in
                 NavigationLink { ExerciseDetailView(exerciseId: ex.exerciseId) } label: {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(ex.name)

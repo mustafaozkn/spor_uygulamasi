@@ -43,6 +43,7 @@ Gereksinimler: **Xcode 16 veya üzeri**, iOS 17+ iPhone.
 - Ağırlık, tekrar, isteğe bağlı RIR; ısınma ve çalışma setleri ayrı
 - Set tamamlayınca dinlenme sayacı otomatik başlar (−15 / +15 / Atla), arka planda bildirim
 - Set ekleme/silme (kaydırarak), hareket sırasını değiştirme, alternatif hareketle değiştirme
+- Yerleşik hareket kütüphanesi (164 hareket, internet gerekmez): Türkçe veya İngilizce arama ("barfiks", "lat çekiş", "göğüs dambıl", "leg curl"); alternatif seçerken aynı hareket kalıbından benzer hareket önerileri
 - Klavye üstünde hızlı ± ağırlık (hareketin adımı veya kullanılabilir ağırlık listesi) / ±1 tekrar
 - Süre bazlı (plank vb.) ve taraf bazlı (sol/sağ) setler
 - İsteğe bağlı **set başlatma** (Ayarlar): set numarasına dokun → gerçek set, dinlenme ve geçiş süresi ölçülür

@@ -77,6 +77,8 @@ struct ExercisePickerView: View {
     var title: String
     var suggestedIds: [String]
     var excludeId: String? = nil
+    /// Değiştirilen hareketin kas grubu (benzer hareket önerileri için)
+    var muscleGroup: String = ""
     var onPick: (Exercise) -> Void
 
     @Environment(\.modelContext) private var context
@@ -85,15 +87,31 @@ struct ExercisePickerView: View {
     @State private var search = ""
     @State private var showNew = false
 
+    private var ownIds: Set<String> { Set(exercises.map(\.exerciseId)) }
+
     private var suggested: [Exercise] {
         suggestedIds.compactMap { id in exercises.first { $0.exerciseId == id } }.filter { $0.exerciseId != excludeId }
+    }
+
+    /// Değiştirme ekranında: kütüphaneden aynı kalıp / aynı kas grubundaki hareketler.
+    private var similar: [CatalogExercise] {
+        guard let excludeId else { return [] }
+        let skip = Set(suggestedIds + [excludeId])
+        return ExerciseCatalog.similar(toId: excludeId, muscleGroup: muscleGroup, limit: 12).filter { !skip.contains($0.id) }
     }
 
     private var filtered: [Exercise] {
         let base = exercises.filter { $0.exerciseId != excludeId }
         guard !search.isEmpty else { return base }
-        let q = ProgramImporter.normalize(search)
-        return base.filter { ProgramImporter.normalize($0.name).contains(q) || $0.exerciseId.contains(search.lowercased()) }
+        let scored: [(Exercise, Int)] = base.map { ex -> (Exercise, Int) in
+            (ex, ExerciseSearch.matches(query: search, name: ex.name, exerciseId: ex.exerciseId, muscleGroup: ex.muscleGroup))
+        }
+        return scored.filter { $0.1 > 0 }.sorted { $0.1 > $1.1 }.map { $0.0 }
+    }
+
+    private var library: [CatalogExercise] {
+        let own = ownIds
+        return ExerciseCatalog.search(search).filter { !own.contains($0.id) && $0.id != excludeId }
     }
 
     var body: some View {
@@ -104,12 +122,29 @@ struct ExercisePickerView: View {
                         ForEach(suggested) { ex in row(ex) }
                     }
                 }
-                Section(search.isEmpty ? "Bütün hareketler" : "Sonuçlar") {
+                if !similar.isEmpty && search.isEmpty {
+                    Section {
+                        ForEach(similar) { e in catalogRow(e) }
+                    } header: {
+                        Text("Benzer hareketler")
+                    } footer: {
+                        Text("Aynı hareket kalıbı ve kas grubundan, kütüphaneden önerilir.")
+                    }
+                }
+                Section(search.isEmpty ? "Hareketlerim" : "Hareketlerim – sonuçlar") {
                     ForEach(filtered) { ex in row(ex) }
+                    if filtered.isEmpty { Text("Eşleşen hareketin yok").foregroundStyle(.secondary) }
+                }
+                Section {
+                    ForEach(library) { e in catalogRow(e) }
                     Button { showNew = true } label: { Label("Yeni hareket oluştur", systemImage: "plus.circle") }
+                } header: {
+                    Text(search.isEmpty ? "Hareket kütüphanesi (\(library.count))" : "Kütüphane – sonuçlar")
+                } footer: {
+                    Text("Türkçe ya da İngilizce yazabilirsin: \"barfiks\", \"lat çekiş\", \"göğüs dambıl\", \"leg curl\"…")
                 }
             }
-            .searchable(text: $search, prompt: "Hareket ara")
+            .searchable(text: $search, prompt: "Ara: Türkçe veya İngilizce")
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Vazgeç") { dismiss() } } }
@@ -127,13 +162,47 @@ struct ExercisePickerView: View {
             onPick(ex)
             dismiss()
         } label: {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(ex.name).foregroundStyle(.primary)
-                Text("\(MuscleNames.display(ex.muscleGroup)) · \(ex.equipment.displayName) · \(ex.exerciseId)")
-                    .font(.caption).foregroundStyle(.secondary)
+            HStack(spacing: 12) {
+                ExerciseThumbnail(exerciseId: ex.exerciseId, name: ex.name, muscleGroup: ex.muscleGroup,
+                                  equipment: ex.equipmentRaw, size: 36)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(ex.name).foregroundStyle(.primary)
+                    Text(subtitle(trName: ExerciseCatalog.entry(ex.exerciseId)?.nameTR, name: ex.name,
+                                  muscle: ex.muscleGroup, equipment: ex.equipment))
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                }
             }
             .frame(minHeight: 44, alignment: .leading)
         }
+    }
+
+    private func catalogRow(_ e: CatalogExercise) -> some View {
+        Button {
+            let ex = WorkoutService(context: context).exercise(fromCatalog: e)
+            onPick(ex)
+            dismiss()
+        } label: {
+            HStack(spacing: 12) {
+                ExerciseThumbnail(exerciseId: e.id, name: e.nameEN, muscleGroup: e.muscleGroup,
+                                  equipment: e.equipment.rawValue, size: 36)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(e.nameTR).foregroundStyle(.primary)
+                    Text(subtitle(trName: e.nameEN, name: e.nameTR, muscle: e.muscleGroup, equipment: e.equipment))
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "plus.circle").foregroundStyle(.tint)
+            }
+            .frame(minHeight: 44, alignment: .leading)
+        }
+    }
+
+    private func subtitle(trName: String?, name: String, muscle: String, equipment: Equipment) -> String {
+        var parts: [String] = []
+        if let trName, trName != name { parts.append(trName) }
+        parts.append(MuscleNames.display(muscle))
+        parts.append(equipment.displayName)
+        return parts.joined(separator: " · ")
     }
 }
 

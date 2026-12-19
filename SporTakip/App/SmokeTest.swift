@@ -58,6 +58,7 @@ enum IntegrationTests {
         ("temel akış ve rotasyon", { try IntegrationTests.basicFlow($0, $1) }),
         ("tekrar değerleri otomatik doldurulmaz", { try IntegrationTests.noAutoFill($0, $1) }),
         ("alternatif seçiminde geçmiş korunur", { try IntegrationTests.replacementPreservesHistory($0, $1) }),
+        ("kütüphaneden alternatif seçimi", { try IntegrationTests.catalogReplacement($0, $1) }),
         ("program güncellemesi geçmişi korur + fark", { try IntegrationTests.programUpdatePreservesHistory($0, $1) }),
         ("ev rutini ana rotasyonu etkilemez", { try IntegrationTests.homeRoutineIsolation($0, $1) }),
         ("kg/lb tutarlılığı", { try IntegrationTests.unitsConsistency($0, $1) }),
@@ -239,6 +240,20 @@ enum IntegrationTests {
     }
 
     // MARK: 3) Hareket değişimi
+
+    static func catalogReplacement(_ ctx: ModelContext, _ c: Checker) throws {
+        let service = WorkoutService(context: ctx)
+        guard let entry = ExerciseCatalog.search("barfiks").first else { throw TestFailure("katalog boş") }
+        c.check(entry.id == "pull_up", "barfiks araması pull_up bulmalı")
+        let before = (try? ctx.fetchCount(FetchDescriptor<Exercise>())) ?? 0
+        let ex = service.exercise(fromCatalog: entry)
+        let again = service.exercise(fromCatalog: entry)
+        let after = (try? ctx.fetchCount(FetchDescriptor<Exercise>())) ?? 0
+        c.check(after == before + 1 && ex.exerciseId == again.exerciseId, "kütüphane hareketi bir kez eklenmeli")
+        c.check(ex.equipment == .bodyweight && ex.muscleGroup == "Back" && !ex.isCustom, "kütüphane alanları aktarılmalı")
+        let sim = ExerciseCatalog.similar(toId: "lat_pulldown", muscleGroup: "Back").map(\.id)
+        c.check(sim.contains("pull_up"), "lat çekişe benzer hareketlerde barfiks olmalı")
+    }
 
     static func replacementPreservesHistory(_ ctx: ModelContext, _ c: Checker) throws {
         let program = try sampleProgram(ctx)
