@@ -101,3 +101,17 @@ Mevcut SwiftUI + SwiftData mimarisi korunur. Her aşama ayrı commit olarak ekle
 | Core birim testleri (Linux + CI) | Mevcut testler aynen + Units, ProgressionEngine, SessionTiming, BodyStats, MuscleStats, ProgramDiff, şema 1.1 ve 1.0 uyumluluğu, yedek v1/v2 |
 | Entegrasyon (simülatör, bellek içi veritabanı) | Alternatif değişiminde geçmişin korunması, program güncellemesinde geçmişin korunması, otomatik tekrar kaydı olmaması, ev rutini/rotasyon bağımsızlığı, birim dönüşümü, ekipman profili, süre ölçümü, sayaç kalıcılığı, yedek/geri yükleme, export |
 | Migrasyon (simülatör, gerçek veritabanı) | Önceki sürümün verisi yeni sürümde eksiksiz okunur ve kullanılabilir |
+
+## Durum
+
+Bütün aşamalar uygulandı. CI'da (macOS 15, iOS Simulator) doğrulananlar:
+
+| Kontrol | Nasıl |
+|---|---|
+| Çekirdek birim testleri (eski + v2) | `Tests/run_core_tests.sh` |
+| Uygulama + Live Activity uzantısı derlemesi | `xcodebuild`, `.appex` gömülü mü kontrolü |
+| Gerçek veritabanı migrasyonu | Şema v1'li sürüm (b04bf69) kurulup veri yazılır → yeni sürüm üzerine kurulur → `-SporTakipMigrationCheck` |
+| 11 entegrasyon senaryosu | Bellek içi veritabanı, `-SporTakipSmokeTest` |
+
+Otomatik doğrulanamayanlar (cihazda elle denenmeli): ekranların görünümü, Live Activity'nin kilit
+ekranı / Dynamic Island görünümü (simülatörde widget derlenir ama ekranda doğrulanmaz), bildirimler.
