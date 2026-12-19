@@ -5,12 +5,16 @@ import SwiftUI
 struct BodyMeasurementsView: View {
     @Environment(\.modelContext) private var context
     @Query(sort: \BodyMeasurement.date, order: .reverse) private var measurements: [BodyMeasurement]
+    @AppStorage(SettingsKey.weightUnit) private var unitRaw = WeightUnit.kg.rawValue
     @State private var showAdd = false
 
+    private var unit: WeightUnit { WeightUnit(rawValue: unitRaw) ?? .kg }
+
     private struct Point: Identifiable {
-        var id: Date { date }
+        var id: String { "\(series)-\(date.timeIntervalSince1970)" }
         var date: Date
         var value: Double
+        var series: String
     }
 
     var body: some View {
@@ -22,11 +26,13 @@ struct BodyMeasurementsView: View {
                     .listRowBackground(Color.clear)
             }
             // İki farklı ölçek → iki ayrı grafik (çift eksen yok)
-            Section("Vücut ağırlığı (kg)") {
-                chart(measurements.compactMap { m in m.bodyWeight.map { Point(date: m.date, value: $0) } }, label: "Kilo", unit: "kg")
+            let weights = measurements.compactMap { m in m.bodyWeight.map { DatedValue(date: m.date, value: unit.fromKg($0)) } }
+            let waists = measurements.compactMap { m in m.waist.map { DatedValue(date: m.date, value: $0) } }
+            Section("Vücut ağırlığı (\(unit.symbol))") {
+                chart(weights, label: "Kilo", unit: unit.symbol)
             }
             Section("Bel çevresi (cm)") {
-                chart(measurements.compactMap { m in m.waist.map { Point(date: m.date, value: $0) } }, label: "Bel", unit: "cm")
+                chart(waists, label: "Bel", unit: "cm")
             }
             Section("Kayıtlar") {
                 if measurements.isEmpty { Text("Henüz ölçüm yok.").foregroundStyle(.secondary) }
@@ -34,13 +40,13 @@ struct BodyMeasurementsView: View {
                     HStack {
                         Text(Fmt.day(m.date)).font(.subheadline)
                         Spacer()
-                        if let w = m.bodyWeight { Text("\(WeightFormat.string(w)) kg").monospacedDigit() }
+                        if let w = m.bodyWeight { Text(UnitFormat.weight(w, unit: unit)).monospacedDigit() }
                         if let b = m.waist { Text("\(WeightFormat.string(b)) cm").monospacedDigit().foregroundStyle(.secondary) }
                     }
                 }
                 .onDelete { idx in
                     for i in idx { context.delete(measurements[i]) }
-                    try? context.save()
+                    Persistence.save(context, "Ölçüm silme")
                 }
             }
         }
@@ -48,27 +54,45 @@ struct BodyMeasurementsView: View {
         .sheet(isPresented: $showAdd) { AddMeasurementView(last: measurements.first) }
     }
 
+    private func changeText(_ v: Double?, unit: String) -> String {
+        v.map { Fmt.signed(($0 * 10).rounded() / 10, suffix: " \(unit)") } ?? "–"
+    }
+
     @ViewBuilder
-    private func chart(_ raw: [Point], label: String, unit: String) -> some View {
+    private func chart(_ raw: [DatedValue], label: String, unit: String) -> some View {
         let data = raw.sorted { $0.date < $1.date }
         if data.count < 2 {
-            Text(data.isEmpty ? "Kayıt yok." : "Son: \(WeightFormat.string(data[0].value)) \(unit). Grafik için en az iki ölçüm gerekli.")
+            Text(data.isEmpty ? "Kayıt yok." : "Son: \(WeightFormat.string(UnitFormat.roundForDisplay(data[0].value))) \(unit). Grafik için en az iki ölçüm gerekli.")
                 .font(.subheadline).foregroundStyle(.secondary)
         } else {
-            VStack(alignment: .leading, spacing: 4) {
-                let first = data.first!.value, last = data.last!.value
+            let average = BodyStats.movingAverage(data, windowDays: 7)
+            let points = data.map { Point(date: $0.date, value: $0.value, series: "Ölçüm") }
+                + average.map { Point(date: $0.date, value: $0.value, series: "7 gün ort.") }
+            VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .firstTextBaseline) {
-                    Text("\(WeightFormat.string(last)) \(unit)").font(.title3.weight(.semibold).monospacedDigit())
-                    Text("\(Fmt.signed(last - first, suffix: " \(unit)")) (ilk ölçüme göre)").font(.caption).foregroundStyle(.secondary)
+                    Text("\(WeightFormat.string(UnitFormat.roundForDisplay(data.last!.value))) \(unit)")
+                        .font(.title3.weight(.semibold).monospacedDigit())
+                    if let avg = average.last {
+                        Text("7 gün ort. \(WeightFormat.string((avg.value * 10).rounded() / 10)) \(unit)")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
-                Chart(data) { p in
+                HStack(spacing: 10) {
+                    StatTile(title: "Haftalık değişim", value: changeText(BodyStats.change(data, days: 7, smoothed: true), unit: unit))
+                    StatTile(title: "Aylık değişim", value: changeText(BodyStats.change(data, days: 30, smoothed: true), unit: unit))
+                }
+                Chart(points) { p in
                     LineMark(x: .value("Tarih", p.date), y: .value(label, p.value))
-                        .foregroundStyle(Color.accentColor)
-                        .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
-                    PointMark(x: .value("Tarih", p.date), y: .value(label, p.value))
-                        .foregroundStyle(Color.accentColor)
-                        .symbolSize(36)
+                        .foregroundStyle(by: .value("Seri", p.series))
+                        .lineStyle(StrokeStyle(lineWidth: p.series == "Ölçüm" ? 1.5 : 3, lineCap: .round, lineJoin: .round))
+                    if p.series == "Ölçüm" {
+                        PointMark(x: .value("Tarih", p.date), y: .value(label, p.value))
+                            .foregroundStyle(by: .value("Seri", p.series))
+                            .symbolSize(24)
+                    }
                 }
+                .chartForegroundStyleScale(["Ölçüm": Color.secondary.opacity(0.6), "7 gün ort.": Color.accentColor])
+                .chartLegend(position: .top, alignment: .leading)
                 .chartYScale(domain: .automatic(includesZero: false))
                 .chartYAxis {
                     AxisMarks(values: .automatic(desiredCount: 4)) { _ in
@@ -79,7 +103,9 @@ struct BodyMeasurementsView: View {
                 .chartXAxis {
                     AxisMarks(values: .automatic(desiredCount: 4)) { _ in AxisValueLabel(format: .dateTime.day().month(.abbreviated)) }
                 }
-                .frame(height: 170)
+                .frame(height: 180)
+                Text("Değişimler 7 günlük hareketli ortalamaya göre hesaplanır; günlük dalgalanmalar etkisini azaltır.")
+                    .font(.caption2).foregroundStyle(.secondary)
             }
             .padding(.vertical, 6)
         }
@@ -93,6 +119,7 @@ struct AddMeasurementView: View {
     @State private var date = Date()
     @State private var weight = ""
     @State private var waist = ""
+    private var unit: WeightUnit { AppSettings.unit }
 
     var body: some View {
         NavigationStack {
@@ -101,9 +128,9 @@ struct AddMeasurementView: View {
                 HStack {
                     Text("Vücut ağırlığı")
                     Spacer()
-                    TextField(last?.bodyWeight.map(WeightFormat.string) ?? "kg", text: $weight)
+                    TextField(last?.bodyWeight.map { UnitFormat.number($0, unit: unit) } ?? unit.symbol, text: $weight)
                         .keyboardType(.decimalPad).multilineTextAlignment(.trailing).frame(width: 100)
-                    Text("kg").foregroundStyle(.secondary)
+                    Text(unit.symbol).foregroundStyle(.secondary)
                 }
                 HStack {
                     Text("Bel çevresi")
@@ -119,9 +146,10 @@ struct AddMeasurementView: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Vazgeç") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Kaydet") {
-                        context.insert(BodyMeasurement(date: date, bodyWeight: WeightFormat.parse(weight), waist: WeightFormat.parse(waist)))
-                        try? context.save()
-                        dismiss()
+                        // Veritabanında her zaman kg
+                        context.insert(BodyMeasurement(date: date, bodyWeight: UnitFormat.parseToKg(weight, unit: unit),
+                                                       waist: WeightFormat.parse(waist)))
+                        if Persistence.save(context, "Ölçüm") { dismiss() }
                     }
                     .disabled(WeightFormat.parse(weight) == nil && WeightFormat.parse(waist) == nil)
                 }

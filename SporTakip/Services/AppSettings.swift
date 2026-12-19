@@ -9,7 +9,17 @@ enum SettingsKey {
     static let autoStartRest = "settings.autoStartRest"
     static let warmupRestSeconds = "settings.warmupRestSeconds"
     static let showRIR = "settings.showRIR"
-    static func increment(_ eq: Equipment) -> String { "settings.increment.\(eq.rawValue)" }
+    /// Gösterim/giriş birimi (veritabanı her zaman kg)
+    static let weightUnit = "settings.weightUnit"
+    /// İsteğe bağlı set başlatma (gerçek set ve dinlenme süresi ölçümü)
+    static let trackSetStart = "settings.trackSetStart"
+    /// Kilit ekranında dinlenme sayacı (Live Activity)
+    static let liveActivities = "settings.liveActivities"
+
+    /// Artış adımı – birime göre ayrı saklanır (değer o birimdedir)
+    static func increment(_ eq: Equipment, unit: WeightUnit) -> String {
+        unit == .kg ? "settings.increment.\(eq.rawValue)" : "settings.increment.\(unit.rawValue).\(eq.rawValue)"
+    }
 }
 
 enum AppTheme: String, CaseIterable, Identifiable {
@@ -42,17 +52,28 @@ enum AppSettings {
             SettingsKey.autoStartRest: true,
             SettingsKey.warmupRestSeconds: 60,
             SettingsKey.showRIR: true,
+            SettingsKey.weightUnit: WeightUnit.kg.rawValue,
+            SettingsKey.trackSetStart: false,
+            SettingsKey.liveActivities: true,
         ]
-        for eq in Equipment.allCases { values[SettingsKey.increment(eq)] = eq.defaultIncrement }
+        for eq in Equipment.allCases {
+            for unit in WeightUnit.allCases { values[SettingsKey.increment(eq, unit: unit)] = unit.defaultIncrement(for: eq) }
+        }
         defaults.register(defaults: values)
     }
 
+    static var unit: WeightUnit { WeightUnit(rawValue: defaults.string(forKey: SettingsKey.weightUnit) ?? "kg") ?? .kg }
+
+    /// Ekipman için varsayılan artış adımı, **kg** cinsinden (seçili birimdeki ayar kg'a çevrilir).
     static func increment(for eq: Equipment) -> Double {
-        let v = defaults.double(forKey: SettingsKey.increment(eq))
-        return v > 0 ? v : eq.defaultIncrement
+        let u = unit
+        let v = defaults.double(forKey: SettingsKey.increment(eq, unit: u))
+        return u.toKg(v > 0 ? v : u.defaultIncrement(for: eq))
     }
 
     static var restNotifications: Bool { defaults.bool(forKey: SettingsKey.restNotifications) }
     static var autoStartRest: Bool { defaults.bool(forKey: SettingsKey.autoStartRest) }
     static var warmupRestSeconds: Int { defaults.integer(forKey: SettingsKey.warmupRestSeconds) }
+    static var trackSetStart: Bool { defaults.bool(forKey: SettingsKey.trackSetStart) }
+    static var liveActivities: Bool { defaults.bool(forKey: SettingsKey.liveActivities) }
 }

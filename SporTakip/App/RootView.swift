@@ -7,6 +7,7 @@ struct RootView: View {
     @AppStorage(SettingsKey.theme) private var themeRaw = AppTheme.system.rawValue
     @State private var tab: AppTab = .workout
     @Environment(\.modelContext) private var context
+    @State private var saveErrors = SaveErrorCenter.shared
 
     var body: some View {
         TabView(selection: $tab) {
@@ -27,9 +28,15 @@ struct RootView: View {
                 .tag(AppTab.settings)
         }
         .preferredColorScheme((AppTheme(rawValue: themeRaw) ?? .system).colorScheme)
+        .alert("Kaydedilemedi", isPresented: Binding(get: { saveErrors.message != nil },
+                                                      set: { if !$0 { saveErrors.message = nil } })) {
+            Button("Tamam", role: .cancel) {}
+        } message: {
+            Text(saveErrors.message ?? "")
+        }
         #if DEBUG
         .task {
-            if SmokeTest.isRequested { SmokeTest.run(context: context) }
+            SmokeTest.runRequested(context: context)
         }
         #endif
     }

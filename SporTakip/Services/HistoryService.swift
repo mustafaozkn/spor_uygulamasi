@@ -73,7 +73,21 @@ enum HistoryService {
     static func progressionAdvice(for se: SessionExercise, previous: SessionExercise?) -> ProgressionAdvice {
         Progression.advice(lastSets: previous?.performedSets ?? [], plannedSets: se.plannedSets,
                            repsMin: se.repsMin, repsMax: se.repsMax,
-                           increment: AppSettings.increment(for: se.equipment), unit: "kg")
+                           increment: AppSettings.increment(for: se.equipment), unit: AppSettings.unit.symbol)
+    }
+
+    /// Gelişmiş ilerleme önerisi: tekrar aralığı, RIR, son performans ve trend birlikte
+    /// değerlendirilir. Ağırlık değişikliği yalnızca kullanıcı "Uygula" derse yapılır.
+    /// - Parameter includeOwnSession: true ise `se`'nin kendi antrenmanı da geçmişe dahil edilir
+    ///   (hareket detayında "bir sonraki antrenman için" öneri).
+    static func suggestion(for se: SessionExercise, _ ctx: ModelContext, before: Date? = nil,
+                           includeOwnSession: Bool = false) -> ProgressionSuggestion {
+        let perf = performances(of: se.exerciseId, ctx, excluding: includeOwnSession ? nil : se.session?.uid, before: before).prefix(5)
+        let history = perf.map { SessionPerformance(date: $0.session?.startedAt ?? .distantPast, sets: $0.performedSets) }
+        let ex = exercise(se.exerciseId, ctx)
+        let options = ex?.weightOptions ?? WeightOptions(available: [], step: AppSettings.increment(for: se.equipment))
+        return ProgressionEngine.evaluate(target: se.exerciseTarget, history: Array(history), options: options,
+                                          unit: AppSettings.unit)
     }
 
     static func records(for exerciseId: String, _ ctx: ModelContext, excluding sessionUID: UUID? = nil) -> PersonalRecords {

@@ -17,6 +17,10 @@ public struct ProgramDraft: Equatable {
     public var workouts: [DraftWorkout]
     /// Programda geçen (ana hareket + alternatif + kütüphane) tüm hareketler.
     public var exerciseDefinitions: [DraftExerciseDefinition]
+    /// "gym" (ana program, rotasyonlu) veya "home" (ev rutini, rotasyonu etkilemez). Şema 1.1.
+    public var category: String = ProgramCategory.gym.rawValue
+    /// Ev rutinleri için tür: core, stretching, mobility ... Şema 1.1.
+    public var routineType: String = ""
 
     public var totalExerciseCount: Int { workouts.reduce(0) { $0 + $1.exercises.count } }
 }
@@ -45,10 +49,62 @@ public struct DraftExercise: Equatable, Identifiable {
     public var equipment: Equipment
     public var alternatives: [String]
     public var notes: String
+    // Şema 1.1 alanları (1.0 dosyalarında varsayılanlar kullanılır)
+    public var tracking: TrackingType = .reps
+    /// Taraf bazlı (sol/sağ ayrı) takip
+    public var perSide: Bool = false
+    public var durationMin: Int? = nil
+    public var durationMax: Int? = nil
+    /// Hedef/başlangıç ağırlığı, kg
+    public var targetWeight: Double? = nil
 
     public var id: String { entryId }
 
     public var repsText: String { repsMin == repsMax ? "\(repsMin)" : "\(repsMin)-\(repsMax)" }
+
+    /// "3 × 8-12" veya "3 × 30-45 sn" (+ "her taraf")
+    public var targetText: String {
+        let core: String
+        if tracking == .time {
+            core = "\(sets) × \(ProgramSchema.durationText(min: durationMin, max: durationMax))"
+        } else {
+            core = "\(sets) × \(repsText)"
+        }
+        return perSide ? core + " (her taraf)" : core
+    }
+}
+
+public enum ProgramCategory: String, CaseIterable, Codable, Identifiable {
+    /// Spor salonu programı: sıralı rotasyon, aktif program
+    case gym
+    /// Ev rutini: core, esneme, hareketlilik. Ana rotasyonu etkilemez.
+    case home
+
+    public var id: String { rawValue }
+    public var title: String { self == .gym ? "Spor salonu" : "Ev rutini" }
+
+    public static func parse(_ raw: String?) -> ProgramCategory? {
+        guard let r = raw?.trimmingCharacters(in: .whitespaces).lowercased(), !r.isEmpty else { return nil }
+        switch r {
+        case "gym", "main", "salon": return .gym
+        case "home", "ev", "routine": return .home
+        default: return nil
+        }
+    }
+}
+
+public enum RoutineType: String, CaseIterable, Identifiable {
+    case core, stretching, mobility, other
+    public var id: String { rawValue }
+    public var title: String {
+        switch self {
+        case .core: return "Core"
+        case .stretching: return "Esneme"
+        case .mobility: return "Hareketlilik"
+        case .other: return "Diğer"
+        }
+    }
+    public static func parse(_ raw: String) -> RoutineType { RoutineType(rawValue: raw.lowercased()) ?? (raw.isEmpty ? .other : .other) }
 }
 
 public struct DraftExerciseDefinition: Equatable, Identifiable {
@@ -88,7 +144,18 @@ public struct ValidationResult {
 // MARK: - Doğrulayıcı
 
 public enum ProgramSchema {
-    public static let currentVersion = "1.0"
+    public static let currentVersion = "1.1"
+    /// Uyarı vermeden okunan sürümler
+    public static let knownVersions: Set<String> = ["1.0", "1.1"]
+
+    public static func durationText(min: Int?, max: Int?) -> String {
+        switch (min, max) {
+        case let (a?, b?) where a != b: return "\(a)-\(b) sn"
+        case let (a?, _): return "\(a) sn"
+        case let (nil, b?): return "\(b) sn"
+        default: return "süre"
+        }
+    }
     public static let supportedMajor = 1
 
     static let idPattern = try! NSRegularExpression(pattern: "^[a-z0-9][a-z0-9_\\-\\.]{0,63}$")
@@ -96,13 +163,14 @@ public enum ProgramSchema {
     static let knownTopLevelKeys: Set<String> = [
         "schema_version", "program_id", "program_version", "name", "description",
         "days_per_week", "rotation", "weight_unit", "workouts", "exercise_library",
-        "notes", "author", "created_at", "goal", "change_log", "changelog",
+        "notes", "author", "created_at", "goal", "change_log", "changelog", "category", "routine_type",
     ]
     static let knownWorkoutKeys: Set<String> = ["id", "name", "notes", "exercises", "estimated_minutes"]
     static let knownExerciseKeys: Set<String> = [
         "exercise_id", "entry_id", "name", "sets", "warmup_sets", "reps", "reps_min", "reps_max",
         "rest_seconds", "target_rir", "muscle_group", "secondary_muscles", "equipment",
         "alternatives", "notes", "tempo", "superset",
+        "tracking", "per_side", "duration_seconds", "duration_seconds_min", "duration_seconds_max", "target_weight",
     ]
 
     public static func isValidId(_ s: String) -> Bool {
@@ -158,6 +226,8 @@ struct Validator {
     var warnings: [ValidationIssue] = []
     /// alternatives içinde obje biçiminde ({exercise_id, name, ...}) verilen tanımlar
     var inlineAlternativeDefinitions: [(DraftExerciseDefinition, String)] = []
+    /// JSON'daki ağırlıkların birimi (target_weight kg'a çevrilir)
+    var unit: WeightUnit = .kg
 
     mutating func error(_ path: String, _ msg: String) { errors.append(.init(severity: .error, path: path, message: msg)) }
     mutating func warn(_ path: String, _ msg: String) { warnings.append(.init(severity: .warning, path: path, message: msg)) }
@@ -267,7 +337,7 @@ struct Validator {
             let major = Int(schemaVersion.split(separator: ".").first ?? "") ?? -1
             if major != ProgramSchema.supportedMajor {
                 error("schema_version", "Desteklenmeyen şema sürümü \"\(schemaVersion)\". Bu uygulama \(ProgramSchema.supportedMajor).x sürümlerini okur.")
-            } else if schemaVersion != ProgramSchema.currentVersion {
+            } else if !ProgramSchema.knownVersions.contains(schemaVersion) {
                 warn("schema_version", "\(schemaVersion) sürümü \(ProgramSchema.currentVersion) ile uyumlu kabul edildi; tanınmayan alanlar yok sayılır.")
             }
         }
@@ -302,6 +372,14 @@ struct Validator {
             error("weight_unit", "\"kg\" veya \"lb\" olmalı.")
             unit = "kg"
         }
+        self.unit = WeightUnit(rawValue: unit) ?? .kg
+
+        var category = ProgramCategory.gym
+        if let raw = string(obj, "category", path: "", required: false) {
+            if let c = ProgramCategory.parse(raw) { category = c }
+            else { warn("category", "Bilinmeyen kategori \"\(raw)\"; \"gym\" kullanılacak. Geçerli: gym, home.") }
+        }
+        let routineType = string(obj, "routine_type", path: "", required: false)?.lowercased() ?? ""
 
         // Kütüphane (isteğe bağlı): alternatif hareketlerin tam tanımı için
         var definitions: [String: DraftExerciseDefinition] = [:]
@@ -383,7 +461,8 @@ struct Validator {
         let draft = ProgramDraft(schemaVersion: schemaVersion, programId: programId, programVersion: version, name: name,
                                  description: description, daysPerWeekMin: dMin, daysPerWeekMax: dMax,
                                  rotation: rotation, weightUnit: unit, workouts: workouts,
-                                 exerciseDefinitions: definitionOrder.compactMap { definitions[$0] })
+                                 exerciseDefinitions: definitionOrder.compactMap { definitions[$0] },
+                                 category: category.rawValue, routineType: routineType)
         return draft
     }
 
@@ -470,9 +549,46 @@ struct Validator {
         let sets = int(o, "sets", path: path, required: true, min: 1, max: 20) ?? 1
         let warmups = int(o, "warmup_sets", path: path, required: false, min: 0, max: 10) ?? 0
 
+        var tracking = TrackingType.reps
+        if let raw = string(o, "tracking", path: path, required: false) {
+            if let t = TrackingType.parse(raw) { tracking = t }
+            else { error("\(path).tracking", "\"reps\" veya \"time\" olmalı (bulunan: \(raw)).") }
+        } else if o["duration_seconds"] != nil || o["duration_seconds_min"] != nil || o["duration_seconds_max"] != nil,
+                  o["reps_min"] == nil, o["reps"] == nil {
+            tracking = .time
+        }
+        let perSide: Bool = {
+            guard let raw = o["per_side"], !(raw is NSNull) else { return false }
+            if isJSONBool(raw), let b = raw as? Bool { return b }
+            if let n = raw as? NSNumber { return n.intValue != 0 }
+            return false
+        }()
+
+        var durationMin: Int?
+        var durationMax: Int?
+        if o["duration_seconds_min"] != nil || o["duration_seconds_max"] != nil {
+            durationMin = int(o, "duration_seconds_min", path: path, required: false, min: 1, max: 3600)
+            durationMax = int(o, "duration_seconds_max", path: path, required: false, min: 1, max: 3600)
+            if durationMin == nil { durationMin = durationMax }
+            if durationMax == nil { durationMax = durationMin }
+        } else if o["duration_seconds"] != nil {
+            durationMin = int(o, "duration_seconds", path: path, required: false, min: 1, max: 3600)
+            durationMax = durationMin
+        }
+        if let a = durationMin, let b = durationMax, a > b {
+            error("\(path).duration_seconds_max", "duration_seconds_max (\(b)) duration_seconds_min (\(a)) değerinden küçük olamaz.")
+        }
+        if tracking == .time && durationMin == nil {
+            error("\(path).duration_seconds", "Süre bazlı hareket için duration_seconds (veya duration_seconds_min/max) gerekli.")
+        }
+
+        let targetWeight = double(o, "target_weight", path: path, min: 0, max: 2000).map { unit.toKg($0) }
+
         var repsMin: Int?
         var repsMax: Int?
-        if o["reps_min"] != nil || o["reps_max"] != nil {
+        if tracking == .time {
+            repsMin = 0; repsMax = 0
+        } else if o["reps_min"] != nil || o["reps_max"] != nil {
             repsMin = int(o, "reps_min", path: path, required: true, min: 1, max: 200)
             repsMax = int(o, "reps_max", path: path, required: true, min: 1, max: 200)
         } else if let r = o["reps"], !(r is NSNull) {
@@ -535,9 +651,10 @@ struct Validator {
 
         guard errors.count == before else { return nil }
         return DraftExercise(entryId: entryId, exerciseId: exerciseId, name: name, sets: sets, warmupSets: warmups,
-                             repsMin: repsMin ?? 1, repsMax: repsMax ?? 1, restSeconds: rest ?? 90, targetRIR: rir,
+                             repsMin: repsMin ?? 0, repsMax: repsMax ?? 0, restSeconds: rest ?? 90, targetRIR: rir,
                              muscleGroup: muscle, secondaryMuscles: secondary, equipment: equipment,
-                             alternatives: alternatives, notes: notes)
+                             alternatives: alternatives, notes: notes, tracking: tracking, perSide: perSide,
+                             durationMin: durationMin, durationMax: durationMax, targetWeight: targetWeight)
     }
 
     static func humanize(_ id: String) -> String {
@@ -556,6 +673,8 @@ public struct ProgramDocument: Codable, Equatable {
     public var program_version: Int
     public var name: String
     public var description: String?
+    public var category: String?
+    public var routine_type: String?
     public var days_per_week: DaysPerWeek?
     public var rotation: String
     public var weight_unit: String
@@ -582,12 +701,17 @@ public struct ProgramDocument: Codable, Equatable {
         public var exercise_id: String
         public var entry_id: String?
         public var name: String
+        public var tracking: String?
         public var sets: Int
         public var warmup_sets: Int?
-        public var reps_min: Int
-        public var reps_max: Int
+        public var reps_min: Int?
+        public var reps_max: Int?
+        public var duration_seconds_min: Int?
+        public var duration_seconds_max: Int?
+        public var per_side: Bool?
         public var rest_seconds: Int
         public var target_rir: Double?
+        public var target_weight: Double?
         public var muscle_group: String?
         public var secondary_muscles: [String]?
         public var equipment: String?
@@ -601,9 +725,12 @@ public struct ProgramDocument: Codable, Equatable {
         program_version = draft.programVersion
         name = draft.name
         description = draft.description.isEmpty ? nil : draft.description
+        category = draft.category == ProgramCategory.gym.rawValue ? nil : draft.category
+        routine_type = draft.routineType.isEmpty ? nil : draft.routineType
         days_per_week = (draft.daysPerWeekMin == nil && draft.daysPerWeekMax == nil) ? nil : DaysPerWeek(min: draft.daysPerWeekMin, max: draft.daysPerWeekMax)
         rotation = draft.rotation
         weight_unit = draft.weightUnit
+        let unit = WeightUnit(rawValue: draft.weightUnit) ?? .kg
         let mainIds = Set(draft.workouts.flatMap { $0.exercises.map(\.exerciseId) })
         let lib = draft.exerciseDefinitions.filter { !mainIds.contains($0.exerciseId) }
         exercise_library = lib.isEmpty ? nil : lib.map {
@@ -611,14 +738,20 @@ public struct ProgramDocument: Codable, Equatable {
         }
         workouts = draft.workouts.map { w in
             Workout(id: w.id, name: w.name, notes: w.notes.isEmpty ? nil : w.notes, exercises: w.exercises.map { e in
-                Exercise(exercise_id: e.exerciseId, entry_id: e.entryId, name: e.name, sets: e.sets,
-                         warmup_sets: e.warmupSets > 0 ? e.warmupSets : nil, reps_min: e.repsMin, reps_max: e.repsMax,
-                         rest_seconds: e.restSeconds, target_rir: e.targetRIR,
-                         muscle_group: e.muscleGroup.isEmpty ? nil : e.muscleGroup,
-                         secondary_muscles: e.secondaryMuscles.isEmpty ? nil : e.secondaryMuscles,
-                         equipment: e.equipment.rawValue,
-                         alternatives: e.alternatives.isEmpty ? nil : e.alternatives,
-                         notes: e.notes.isEmpty ? nil : e.notes)
+                let timed = e.tracking == .time
+                return Exercise(exercise_id: e.exerciseId, entry_id: e.entryId, name: e.name,
+                                tracking: timed ? TrackingType.time.rawValue : nil, sets: e.sets,
+                                warmup_sets: e.warmupSets > 0 ? e.warmupSets : nil,
+                                reps_min: timed ? nil : e.repsMin, reps_max: timed ? nil : e.repsMax,
+                                duration_seconds_min: timed ? e.durationMin : nil, duration_seconds_max: timed ? e.durationMax : nil,
+                                per_side: e.perSide ? true : nil,
+                                rest_seconds: e.restSeconds, target_rir: e.targetRIR,
+                                target_weight: e.targetWeight.map { UnitFormat.roundForDisplay(unit.fromKg($0)) },
+                                muscle_group: e.muscleGroup.isEmpty ? nil : e.muscleGroup,
+                                secondary_muscles: e.secondaryMuscles.isEmpty ? nil : e.secondaryMuscles,
+                                equipment: e.equipment.rawValue,
+                                alternatives: e.alternatives.isEmpty ? nil : e.alternatives,
+                                notes: e.notes.isEmpty ? nil : e.notes)
             })
         }
     }

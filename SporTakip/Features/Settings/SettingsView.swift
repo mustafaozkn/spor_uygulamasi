@@ -10,6 +10,9 @@ struct SettingsView: View {
     @AppStorage(SettingsKey.autoStartRest) private var autoStartRest = true
     @AppStorage(SettingsKey.warmupRestSeconds) private var warmupRest = 60
     @AppStorage(SettingsKey.showRIR) private var showRIR = true
+    @AppStorage(SettingsKey.weightUnit) private var unitRaw = WeightUnit.kg.rawValue
+    @AppStorage(SettingsKey.trackSetStart) private var trackSetStart = false
+    @AppStorage(SettingsKey.liveActivities) private var liveActivities = true
 
     @State private var backupDocument: JSONFileDocument?
     @State private var showBackupExporter = false
@@ -31,22 +34,38 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    Picker("Ağırlık birimi", selection: $unitRaw) {
+                        ForEach(WeightUnit.allCases) { Text($0.symbol).tag($0.rawValue) }
+                    }
+                    .pickerStyle(.segmented)
+                } header: {
+                    Text("Birim")
+                } footer: {
+                    Text("Kayıtlar her zaman kg olarak saklanır; birim değiştirmek geçmiş veriyi değiştirmez, yalnızca gösterimi ve girişi çevirir.")
+                }
+
+                Section {
                     Toggle("Set bitince sayacı başlat", isOn: $autoStartRest)
                     Toggle("Dinlenme bitince bildirim", isOn: $restNotifications)
+                    Toggle("Kilit ekranında dinlenme sayacı", isOn: $liveActivities)
                     Toggle("Antrenmanda ekranı açık tut", isOn: $keepScreenAwake)
                     Stepper("Isınma seti dinlenmesi: \(warmupRest) sn", value: $warmupRest, in: 15...180, step: 15)
+                    Toggle("Set başlangıcını kaydet", isOn: $trackSetStart)
                 } header: {
                     Text("Antrenman")
+                } footer: {
+                    Text("Set başlangıcı açıksa set numarasına dokunarak seti başlatırsın; böylece gerçek set süresi, dinlenme ve hareket geçiş süresi ayrı ayrı ölçülür. Kapalıyken bu süreler ölçülmüş gibi gösterilmez.")
                 }
 
                 Section {
                     ForEach([Equipment.barbell, .dumbbell, .machine, .cable, .smithMachine, .kettlebell], id: \.self) { eq in
-                        IncrementRow(equipment: eq)
+                        IncrementRow(equipment: eq, unit: WeightUnit(rawValue: unitRaw) ?? .kg)
+                            .id("\(eq.rawValue)-\(unitRaw)")
                     }
                 } header: {
                     Text("Ağırlık artış adımı")
                 } footer: {
-                    Text("Bütün setlerde üst tekrar sınırına ulaştığında önerilecek artış miktarı. Öneri otomatik uygulanmaz.")
+                    Text("Bütün setlerde üst tekrar sınırına ulaştığında önerilecek artış miktarı (seçili birimde). Hareket bazında farklı adım veya kullanılabilir ağırlık listesi, antrenmanda hareket menüsü → Ekipman ayarları'ndan girilir. Öneri otomatik uygulanmaz.")
                 }
 
                 Section {
@@ -137,19 +156,21 @@ struct SettingsView: View {
 
 private struct IncrementRow: View {
     var equipment: Equipment
+    var unit: WeightUnit
     @AppStorage private var value: Double
 
-    init(equipment: Equipment) {
+    init(equipment: Equipment, unit: WeightUnit) {
         self.equipment = equipment
-        _value = AppStorage(wrappedValue: equipment.defaultIncrement, SettingsKey.increment(equipment))
+        self.unit = unit
+        _value = AppStorage(wrappedValue: unit.defaultIncrement(for: equipment), SettingsKey.increment(equipment, unit: unit))
     }
 
     var body: some View {
-        Stepper(value: $value, in: 0.5...20, step: 0.5) {
+        Stepper(value: $value, in: 0.25...20, step: unit == .kg ? 0.25 : 0.5) {
             HStack {
                 Text(equipment.displayName)
                 Spacer()
-                Text("\(WeightFormat.string(value)) kg").monospacedDigit().foregroundStyle(.secondary)
+                Text("\(WeightFormat.string(value)) \(unit.symbol)").monospacedDigit().foregroundStyle(.secondary)
             }
         }
     }

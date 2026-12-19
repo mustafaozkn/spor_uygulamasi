@@ -14,11 +14,14 @@ struct HomeView: View {
     @State private var conflictDay: WorkoutDay?
     @State private var conflictFreeWorkout = false
     @State private var showImport = false
+    @State private var showRoutineBuilder = false
     @State private var errorMessage: String?
 
+    /// Ana program yalnızca spor salonu programlarından seçilir; ev rutinleri rotasyonu etkilemez.
     private var activeProgram: Program? {
-        programs.first { $0.isActive && !$0.isArchived } ?? programs.first { !$0.isArchived }
+        programs.first { $0.isActive && !$0.isArchived && !$0.isHomeRoutine } ?? programs.first { !$0.isArchived && !$0.isHomeRoutine }
     }
+    private var homeRoutines: [Program] { programs.filter { $0.isHomeRoutine && !$0.isArchived } }
     private var activeSession: WorkoutSession? { sessions.first { !$0.isFinished } }
     private var finished: [WorkoutSession] { sessions.filter(\.isFinished) }
 
@@ -32,6 +35,7 @@ struct HomeView: View {
                     } else {
                         noProgramCard
                     }
+                    homeRoutinesCard
                     weekCard
                     Button {
                         requestStart(day: nil)
@@ -51,6 +55,7 @@ struct HomeView: View {
             }
             .sheet(item: $summarySession) { s in WorkoutSummaryView(session: s) }
             .sheet(isPresented: $showImport) { ImportProgramView(target: nil) }
+            .sheet(isPresented: $showRoutineBuilder) { RoutineBuilderView() }
             .confirmationDialog("Devam eden bir antrenman var", isPresented: Binding(
                 get: { conflictDay != nil || conflictFreeWorkout },
                 set: { if !$0 { conflictDay = nil; conflictFreeWorkout = false } }), titleVisibility: .visible) {
@@ -150,14 +155,52 @@ struct HomeView: View {
         }
     }
 
+    /// Ev rutinleri (core, esneme, hareketlilik). Ana A-B-C rotasyonundan bağımsızdır.
+    private var homeRoutinesCard: some View {
+        Card {
+            HStack {
+                Label("Ev rutinleri", systemImage: "house.fill").font(.headline)
+                Spacer()
+                Button { showRoutineBuilder = true } label: { Label("Rutin oluştur", systemImage: "plus") }
+                    .font(.subheadline.weight(.semibold))
+            }
+            if homeRoutines.isEmpty {
+                Text("Core, esneme ve hareketlilik rutinlerini burada oluşturabilirsin. Ana programının sırasını etkilemezler.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            } else {
+                ForEach(homeRoutines) { routine in
+                    ForEach(routine.days) { day in
+                        Button { requestStart(day: day) } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(routine.days.count > 1 ? "\(routine.name) – \(day.name)" : routine.name)
+                                        .font(.body.weight(.semibold)).foregroundStyle(.primary)
+                                    Text("\(RoutineType(rawValue: routine.routineType)?.title ?? "Rutin") · \(day.exercises.count) hareket")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Image(systemName: "play.circle.fill").font(.title2).foregroundStyle(Color.accentColor)
+                            }
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+
     private var weekCard: some View {
         let weekStart = CalendarHelper.startOfWeek(.now)
         let thisWeek = finished.filter { $0.startedAt >= weekStart }
-        let sets = thisWeek.reduce(0) { $0 + $1.completedWorkingSets.count }
+        let gym = thisWeek.filter { !$0.isHome }
+        let sets = gym.reduce(0) { $0 + $1.completedWorkingSets.count }
         return Card {
             Text("Bu hafta").font(.headline)
             HStack(spacing: 10) {
-                StatTile(title: "Antrenman", value: "\(thisWeek.count)")
+                StatTile(title: "Antrenman", value: "\(gym.count)")
+                if thisWeek.count > gym.count { StatTile(title: "Ev", value: "\(thisWeek.count - gym.count)") }
                 StatTile(title: "Set", value: "\(sets)")
                 StatTile(title: "Son", value: finished.first.map { Fmt.relative($0.startedAt) } ?? "–")
             }

@@ -7,12 +7,16 @@ public struct PerformedSet: Equatable {
     public var rir: Double?
     public var isWarmup: Bool
     public var isCompleted: Bool
+    /// Süre bazlı setlerde süre (sn)
+    public var durationSeconds: Int?
 
-    public init(weight: Double?, reps: Int?, rir: Double? = nil, isWarmup: Bool = false, isCompleted: Bool = true) {
+    public init(weight: Double?, reps: Int?, rir: Double? = nil, isWarmup: Bool = false, isCompleted: Bool = true,
+                durationSeconds: Int? = nil) {
         self.weight = weight; self.reps = reps; self.rir = rir; self.isWarmup = isWarmup; self.isCompleted = isCompleted
+        self.durationSeconds = durationSeconds
     }
 
-    public var isCountedWorkingSet: Bool { isCompleted && !isWarmup && (reps ?? 0) > 0 }
+    public var isCountedWorkingSet: Bool { isCompleted && !isWarmup && ((reps ?? 0) > 0 || (durationSeconds ?? 0) > 0) }
 }
 
 public struct ProgressionAdvice: Equatable {

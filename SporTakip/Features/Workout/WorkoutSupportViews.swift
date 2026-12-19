@@ -237,15 +237,14 @@ struct WorkoutSummaryView: View {
                         }
                         HStack(spacing: 10) {
                             StatTile(title: "Tekrar", value: "\(session.totalReps)")
-                            StatTile(title: "Hacim", value: WeightFormat.volume(session.totalVolume))
-                        }
-                        if let rest = session.averageRest {
-                            Text("Ortalama dinlenme: \(Metrics.durationText(rest))").font(.footnote).foregroundStyle(.secondary)
+                            StatTile(title: "Hacim", value: Fmt.volume(session.totalVolume))
                         }
                     }
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets())
                 }
+                Section("Plan") { PlanAdherenceView(session: session) }
+                Section("Süre dağılımı") { TimingBreakdownView(timing: session.timing) }
                 let prs = rows.filter { !$0.newRecords.isEmpty }
                 if !prs.isEmpty {
                     Section("Yeni rekorlar 🏆") {
@@ -264,9 +263,9 @@ struct WorkoutSummaryView: View {
                             Text("En iyi set: \(r.best)").font(.subheadline)
                             if let c = r.comparison {
                                 HStack(spacing: 12) {
-                                    delta("Hacim", c.volumeDelta, suffix: " kg")
-                                    delta("Tekrar", Double(c.repsDelta), suffix: "")
-                                    if let w = c.topWeightDelta { delta("Ağırlık", w, suffix: " kg") }
+                                    delta("Hacim", c.volumeDelta, text: Fmt.signedWeight(c.volumeDelta))
+                                    delta("Tekrar", Double(c.repsDelta), text: Fmt.signed(Double(c.repsDelta)))
+                                    if let w = c.topWeightDelta { delta("Ağırlık", w, text: Fmt.signedWeight(w)) }
                                 }
                             } else {
                                 Text("İlk kayıt").font(.caption).foregroundStyle(.secondary)
@@ -283,10 +282,10 @@ struct WorkoutSummaryView: View {
         }
     }
 
-    private func delta(_ title: String, _ value: Double, suffix: String) -> some View {
+    private func delta(_ title: String, _ value: Double, text: String) -> some View {
         let color: Color = value > 0 ? .green : (value < 0 ? .red : .secondary)
         let icon = value > 0 ? "arrow.up" : (value < 0 ? "arrow.down" : "equal")
-        return Label("\(title) \(Fmt.signed(value, suffix: suffix))", systemImage: icon)
+        return Label("\(title) \(text)", systemImage: icon)
             .font(.caption.weight(.semibold))
             .foregroundStyle(color)
     }
@@ -304,11 +303,11 @@ struct WorkoutSummaryView: View {
             if !before.isEmpty {
                 let old = PersonalRecords.compute(sessions: before.map { ($0.session?.startedAt ?? .distantPast, $0.performedSets) })
                 let now = PersonalRecords.compute(sessions: [(session.startedAt, se.performedSets)])
-                if let h = now.heaviest, h.weight > (old.heaviest?.weight ?? 0) { records.append("En ağır: \(WeightFormat.string(h.weight)) kg") }
+                if let h = now.heaviest, h.weight > (old.heaviest?.weight ?? 0) { records.append("En ağır: \(Fmt.weight(h.weight))") }
                 if let e = now.bestEstimated1RM, e.value > (old.bestEstimated1RM?.value ?? 0) + 0.01 {
-                    records.append("Tahmini 1RM: \(WeightFormat.string((e.value * 10).rounded() / 10)) kg")
+                    records.append("Tahmini 1RM: \(Fmt.weight((e.value * 10).rounded() / 10))")
                 }
-                if let v = now.bestSessionVolume, v.value > (old.bestSessionVolume?.value ?? 0) { records.append("Hacim: \(WeightFormat.volume(v.value))") }
+                if let v = now.bestSessionVolume, v.value > (old.bestSessionVolume?.value ?? 0) { records.append("Hacim: \(Fmt.volume(v.value))") }
             }
             return Row(id: se.uid, name: se.name, best: best.map(Fmt.setText) ?? "–", comparison: comparison, newRecords: records)
         }

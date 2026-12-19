@@ -176,6 +176,7 @@ struct ImportPreviewView: View {
                         Pill(text: draft.programId, color: .secondary)
                         Pill(text: "v\(draft.programVersion)")
                         Pill(text: "\(draft.workouts.count) gün · \(draft.totalExerciseCount) hareket", color: .secondary)
+                        if draft.category == ProgramCategory.home.rawValue { Pill(text: "Ev rutini", color: .blue) }
                     }
                 }
             }
@@ -190,7 +191,16 @@ struct ImportPreviewView: View {
                 .pickerStyle(.inline)
                 .labelsHidden()
                 modeExplanation
-                Toggle("Aktif program yap", isOn: $activate)
+                if draft.category == ProgramCategory.home.rawValue {
+                    Label("Ev rutini olarak kaydedilir; ana programın aktifliği ve A-B-C sırası değişmez.", systemImage: "house")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Toggle("Aktif program yap", isOn: $activate)
+                }
+            }
+
+            if case .update(let uid) = mode, let p = programs.first(where: { $0.uid == uid }) {
+                diffSection(p)
             }
 
             if !warnings.isEmpty {
@@ -307,6 +317,72 @@ struct ImportPreviewView: View {
         }
     }
 
+    /// Güncellemede eski ve yeni versiyon arasındaki farklar
+    @ViewBuilder
+    private func diffSection(_ p: Program) -> some View {
+        if let v = p.currentVersion, let old = ProgramExporter.draft(for: v, context: context) {
+            let diff = ProgramDiff.compute(old: old, new: draft, unit: AppSettings.unit)
+            Section {
+                if diff.isEmpty {
+                    Label("Program içeriğinde değişiklik yok.", systemImage: "equal.circle").font(.footnote)
+                } else {
+                    ForEach(diff.programLines) { diffLine($0) }
+                    ForEach(diff.days) { day in
+                        if day.status != nil || !day.lines.isEmpty {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text(day.title).font(.subheadline.weight(.semibold))
+                                    if let st = day.status { Pill(text: kindTitle(st), color: kindColor(st)) }
+                                }
+                                ForEach(day.lines) { diffLine($0) }
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+                }
+            } header: {
+                Text("Değişiklikler (v\(v.declaredVersion) → v\(draft.programVersion))")
+            } footer: {
+                Text("Geçmiş antrenmanlar değişmez; kaldırılan hareketlerin geçmişi exercise_id altında korunur.")
+            }
+        }
+    }
+
+    private func diffLine(_ l: ProgramDiff.Line) -> some View {
+        Label {
+            Text(l.text).font(.caption)
+        } icon: {
+            Image(systemName: kindIcon(l.kind)).foregroundStyle(kindColor(l.kind))
+        }
+    }
+
+    private func kindIcon(_ k: ProgramDiff.Kind) -> String {
+        switch k {
+        case .added: return "plus.circle.fill"
+        case .removed: return "minus.circle.fill"
+        case .changed: return "pencil.circle.fill"
+        case .moved: return "arrow.up.arrow.down.circle.fill"
+        }
+    }
+
+    private func kindColor(_ k: ProgramDiff.Kind) -> Color {
+        switch k {
+        case .added: return .green
+        case .removed: return .red
+        case .changed: return .orange
+        case .moved: return .blue
+        }
+    }
+
+    private func kindTitle(_ k: ProgramDiff.Kind) -> String {
+        switch k {
+        case .added: return "Yeni gün"
+        case .removed: return "Kaldırıldı"
+        case .changed: return "Değişti"
+        case .moved: return "Taşındı"
+        }
+    }
+
     private func status(_ s: ExerciseLinkInfo.Status) -> some View {
         switch s {
         case .new: return Pill(text: "Yeni", color: .blue)
@@ -316,10 +392,11 @@ struct ImportPreviewView: View {
     }
 
     private func detailLine(_ e: DraftExercise) -> String {
-        var parts = ["\(e.sets) × \(e.repsText)"]
+        var parts = [e.targetText]
         if e.warmupSets > 0 { parts.append("+\(e.warmupSets) ısınma") }
         parts.append("\(e.restSeconds) sn")
         if let r = e.targetRIR { parts.append("RIR \(WeightFormat.string(r))") }
+        if let w = e.targetWeight { parts.append("Hedef \(Fmt.weight(w))") }
         if !e.muscleGroup.isEmpty { parts.append(MuscleNames.display(e.muscleGroup)) }
         parts.append(e.equipment.displayName)
         return parts.joined(separator: " · ")

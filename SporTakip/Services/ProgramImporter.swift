@@ -35,6 +35,14 @@ struct ProgramImporter {
         return (try? context.fetch(d)) ?? []
     }
 
+    /// Ana (spor salonu) programlar. Ev rutinleri aktif program/rotasyon seçiminde yer almaz.
+    func gymPrograms() -> [Program] { programs().filter { !$0.isHomeRoutine } }
+
+    static func activeProgram(_ ctx: ModelContext) -> Program? {
+        let d = FetchDescriptor<Program>(sortBy: [SortDescriptor(\.updatedAt, order: .reverse)])
+        return ((try? ctx.fetch(d)) ?? []).first { $0.isActive && !$0.isHomeRoutine }
+    }
+
     func program(withProgramId id: String) -> Program? {
         programs().first { $0.programId == id }
     }
@@ -104,6 +112,8 @@ struct ProgramImporter {
             while existingIds.contains(pid) { pid = "\(draft.programId)_\(n)"; n += 1 }
             program = Program(programId: pid, name: draft.name, summary: draft.description, weightUnit: draft.weightUnit,
                               daysMin: draft.daysPerWeekMin, daysMax: draft.daysPerWeekMax)
+            program.category = draft.category
+            program.routineType = draft.routineType
             context.insert(program)
         case .update(let uid):
             guard let p = self.program(uid: uid) else { throw ImportError.programNotFound }
@@ -113,6 +123,8 @@ struct ProgramImporter {
             program.weightUnit = draft.weightUnit
             program.daysMin = draft.daysPerWeekMin
             program.daysMax = draft.daysPerWeekMax
+            program.category = draft.category
+            program.routineType = draft.routineType
             program.isArchived = false
             for v in program.versions { v.isCurrent = false }
         }
@@ -133,24 +145,34 @@ struct ProgramImporter {
                                           warmupSets: e.warmupSets, repsMin: e.repsMin, repsMax: e.repsMax,
                                           restSeconds: e.restSeconds, targetRIR: e.targetRIR, muscleGroup: e.muscleGroup,
                                           alternatives: e.alternatives, notes: e.notes)
+                te.trackingRaw = e.tracking.rawValue
+                te.perSide = e.perSide
+                te.durationMin = e.durationMin
+                te.durationMax = e.durationMax
+                te.targetWeight = e.targetWeight
                 context.insert(te)
                 te.day = day
             }
         }
 
         // 4) Rotasyon: son tamamlanan gün yeni versiyonda yoksa sıra baştan başlar (Rotation bunu ele alır)
+        // 5) Aktif program yalnızca spor salonu programları arasında seçilir; ev rutini
+        //    import edilirken ana programın aktifliği ve rotasyonu değişmez.
         program.updatedAt = .now
-        if activate || programs().filter({ $0.isActive }).isEmpty {
-            for p in programs() where p.uid != program.uid { p.isActive = false }
+        if program.isHomeRoutine {
+            program.isActive = false
+        } else if activate || gymPrograms().filter({ $0.isActive }).isEmpty {
+            for p in gymPrograms() where p.uid != program.uid { p.isActive = false }
             program.isActive = true
         }
         return program
     }
 
     func setActive(_ program: Program) {
-        for p in programs() { p.isActive = (p.uid == program.uid) }
+        guard !program.isHomeRoutine else { return }
+        for p in gymPrograms() { p.isActive = (p.uid == program.uid) }
         program.isArchived = false
-        try? context.save()
+        Persistence.save(context)
     }
 }
 
@@ -179,7 +201,9 @@ enum ProgramExporter {
                                      restSeconds: te.restSeconds, targetRIR: te.targetRIR, muscleGroup: te.muscleGroup,
                                      secondaryMuscles: ex?.secondaryMuscles ?? [],
                                      equipment: ex?.equipment ?? Equipment.infer(fromExerciseId: te.exerciseId),
-                                     alternatives: te.alternatives, notes: te.notes)
+                                     alternatives: te.alternatives, notes: te.notes,
+                                     tracking: te.tracking, perSide: te.perSide, durationMin: te.durationMin,
+                                     durationMax: te.durationMax, targetWeight: te.targetWeight)
             })
         }
         for day in version.sortedDays {
@@ -190,7 +214,8 @@ enum ProgramExporter {
         return ProgramDraft(schemaVersion: ProgramSchema.currentVersion, programId: program.programId,
                             programVersion: version.declaredVersion, name: program.name, description: program.summary,
                             daysPerWeekMin: program.daysMin, daysPerWeekMax: program.daysMax, rotation: "sequential",
-                            weightUnit: program.weightUnit, workouts: workouts, exerciseDefinitions: defs)
+                            weightUnit: program.weightUnit, workouts: workouts, exerciseDefinitions: defs,
+                            category: program.category, routineType: program.routineType)
     }
 
     static func json(for version: ProgramVersion, context: ModelContext) -> String {

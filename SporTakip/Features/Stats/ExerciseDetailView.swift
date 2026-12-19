@@ -55,7 +55,7 @@ struct ExerciseListView: View {
 }
 
 enum ExerciseMetric: String, CaseIterable, Identifiable {
-    case topWeight, e1rm, volume, reps
+    case topWeight, e1rm, volume, reps, duration
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -63,9 +63,21 @@ enum ExerciseMetric: String, CaseIterable, Identifiable {
         case .e1rm: return "1RM"
         case .volume: return "Hacim"
         case .reps: return "Tekrar"
+        case .duration: return "Süre"
         }
     }
-    var unit: String { self == .reps ? "" : " kg" }
+    /// Gösterim birimi (ağırlıklar seçili birimde)
+    var unit: String {
+        switch self {
+        case .reps: return ""
+        case .duration: return " sn"
+        default: return " \(Fmt.unit.symbol)"
+        }
+    }
+    var isWeight: Bool { self == .topWeight || self == .e1rm || self == .volume }
+    static func available(for tracking: TrackingType) -> [ExerciseMetric] {
+        tracking == .time ? [.duration, .topWeight] : [.topWeight, .e1rm, .volume, .reps]
+    }
 }
 
 struct ExerciseDetailView: View {
@@ -76,6 +88,7 @@ struct ExerciseDetailView: View {
     @State private var records = PersonalRecords(repsAtWeight: [])
     @State private var exercise: Exercise?
     @State private var selectedDate: Date?
+    @State private var showProfile = false
 
     private struct Point: Identifiable {
         var id: Date { date }
@@ -92,10 +105,12 @@ struct ExerciseDetailView: View {
             switch metric {
             case .topWeight: v = working.compactMap(\.weight).max() ?? 0
             case .e1rm: v = working.map { Metrics.estimatedOneRepMax(weight: $0.weight ?? 0, reps: $0.reps ?? 0) }.max() ?? 0
-            case .volume: v = Metrics.volume(p.performedSets)
+            case .volume: v = p.volume
             case .reps: v = Double(working.compactMap(\.reps).reduce(0, +))
+            case .duration: v = Double(working.compactMap(\.durationSeconds).max() ?? 0)
             }
-            return Point(date: date, value: (v * 10).rounded() / 10)
+            let shown = metric.isWeight ? Fmt.unit.fromKg(v) : v
+            return Point(date: date, value: (shown * 10).rounded() / 10)
         }
         .sorted { $0.date < $1.date }
     }
@@ -116,13 +131,20 @@ struct ExerciseDetailView: View {
                         Pill(text: exerciseId, color: .secondary)
                     }
                     HStack(spacing: 10) {
-                        StatTile(title: "Son ağırlık", value: HistoryService.lastUsedWeight(of: exerciseId, context).map { "\(WeightFormat.string($0)) kg" } ?? "–")
+                        StatTile(title: "Son ağırlık", value: HistoryService.lastUsedWeight(of: exerciseId, context).map(Fmt.weight) ?? "–")
                         StatTile(title: "Antrenman", value: "\(performances.count)")
                     }
                     if let last = performances.first {
-                        let advice = HistoryService.progressionAdvice(for: last, previous: last)
-                        Label(advice.message, systemImage: "lightbulb").font(.footnote).foregroundStyle(.secondary)
+                        // Bir sonraki antrenman için öneri (son kaydın hedefiyle)
+                        let advice = HistoryService.suggestion(for: last, context, includeOwnSession: true)
+                        Label(advice.headline, systemImage: "lightbulb").font(.footnote).foregroundStyle(.secondary)
                     }
+                    if let ex = exercise, !ex.equipmentSnapshot.isEmpty || !ex.formNotes.isEmpty {
+                        if !ex.equipmentSnapshot.isEmpty { Label(ex.equipmentSnapshot, systemImage: "slider.horizontal.3").font(.footnote) }
+                        if !ex.formNotes.isEmpty { Label(ex.formNotes, systemImage: "figure.strengthtraining.traditional").font(.footnote).foregroundStyle(.secondary) }
+                    }
+                    Button { showProfile = true } label: { Label("Ekipman ayarları", systemImage: "slider.horizontal.3") }
+                        .font(.subheadline)
                 }
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets())
@@ -130,7 +152,7 @@ struct ExerciseDetailView: View {
 
             Section {
                 Picker("Metrik", selection: $metric) {
-                    ForEach(ExerciseMetric.allCases) { Text($0.title).tag($0) }
+                    ForEach(ExerciseMetric.available(for: performances.first?.tracking ?? .reps)) { Text($0.title).tag($0) }
                 }
                 .pickerStyle(.segmented)
                 chart
@@ -139,14 +161,14 @@ struct ExerciseDetailView: View {
             }
 
             Section("Kişisel rekorlar") {
-                if let h = records.heaviest { recordRow("En ağır set", "\(WeightFormat.string(h.weight)) kg × \(h.reps)", h.date) }
+                if let h = records.heaviest { recordRow("En ağır set", "\(Fmt.weight(h.weight)) × \(h.reps)", h.date) }
                 if let e = records.bestEstimated1RM {
-                    recordRow("Tahmini 1RM", "\(WeightFormat.string((e.value * 10).rounded() / 10)) kg", e.record.date,
-                              detail: "\(WeightFormat.string(e.record.weight)) × \(e.record.reps)")
+                    recordRow("Tahmini 1RM", Fmt.weight((e.value * 10).rounded() / 10), e.record.date,
+                              detail: "\(Fmt.num(e.record.weight)) × \(e.record.reps)")
                 }
-                if let m = records.mostReps { recordRow("En çok tekrar", "\(m.reps) tekrar", m.date, detail: "\(WeightFormat.string(m.weight)) kg") }
-                if let v = records.bestSetVolume { recordRow("En yüksek set hacmi", "\(WeightFormat.string(v.weight)) × \(v.reps)", v.date) }
-                if let s = records.bestSessionVolume { recordRow("En yüksek antrenman hacmi", WeightFormat.volume(s.value), s.date) }
+                if let m = records.mostReps { recordRow("En çok tekrar", "\(m.reps) tekrar", m.date, detail: Fmt.weight(m.weight)) }
+                if let v = records.bestSetVolume { recordRow("En yüksek set hacmi", "\(Fmt.num(v.weight)) × \(v.reps)", v.date) }
+                if let s = records.bestSessionVolume { recordRow("En yüksek antrenman hacmi", Fmt.volume(s.value), s.date) }
                 if records.heaviest == nil && records.mostReps == nil { Text("Henüz rekor yok.").foregroundStyle(.secondary) }
             }
 
@@ -154,7 +176,7 @@ struct ExerciseDetailView: View {
                 Section("Ağırlığa göre tekrar rekorları") {
                     ForEach(records.repsAtWeight.prefix(10), id: \.weight) { r in
                         HStack {
-                            Text("\(WeightFormat.string(r.weight)) kg").monospacedDigit()
+                            Text(Fmt.weight(r.weight)).monospacedDigit()
                             Spacer()
                             Text("\(r.reps) tekrar").monospacedDigit()
                             Text(Fmt.short(r.date)).font(.caption).foregroundStyle(.secondary).frame(width: 56, alignment: .trailing)
@@ -169,7 +191,7 @@ struct ExerciseDetailView: View {
                         HStack {
                             Text(p.session.map { Fmt.day($0.startedAt) } ?? "").font(.subheadline.weight(.semibold))
                             Spacer()
-                            Text("Hedef \(p.plannedSets)×\(p.repsText)").font(.caption).foregroundStyle(.secondary)
+                            Text("Hedef \(p.targetText)").font(.caption).foregroundStyle(.secondary)
                         }
                         Text(p.sortedSets.filter(\.isCompleted).map { ($0.kind == .warmup ? "I " : "") + Fmt.setText($0) }.joined(separator: "  ·  "))
                             .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
@@ -180,6 +202,7 @@ struct ExerciseDetailView: View {
         .navigationTitle(exercise?.name ?? "Hareket")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear(perform: load)
+        .sheet(isPresented: $showProfile, onDismiss: load) { ExerciseProfileView(exerciseId: exerciseId) }
     }
 
     @ViewBuilder
@@ -247,6 +270,9 @@ struct ExerciseDetailView: View {
     private func load() {
         exercise = HistoryService.exercise(exerciseId, context)
         performances = HistoryService.performances(of: exerciseId, context)
+        if let t = performances.first?.tracking, !ExerciseMetric.available(for: t).contains(metric) {
+            metric = ExerciseMetric.available(for: t)[0]
+        }
         records = HistoryService.records(for: exerciseId, context)
     }
 }
@@ -268,10 +294,10 @@ struct RecordsView: View {
                         Text(row.name).font(.headline)
                         HStack(spacing: 12) {
                             if let h = row.records.heaviest {
-                                Label("\(WeightFormat.string(h.weight)) × \(h.reps)", systemImage: "scalemass").font(.caption)
+                                Label("\(Fmt.num(h.weight)) × \(h.reps)", systemImage: "scalemass").font(.caption)
                             }
                             if let e = row.records.bestEstimated1RM {
-                                Label("1RM \(WeightFormat.string((e.value * 10).rounded() / 10))", systemImage: "bolt").font(.caption)
+                                Label("1RM \(Fmt.weight((e.value * 10).rounded() / 10))", systemImage: "bolt").font(.caption)
                             }
                             if let m = row.records.mostReps {
                                 Label("\(m.reps) tekrar", systemImage: "repeat").font(.caption)

@@ -2,147 +2,669 @@
 import Foundation
 import SwiftData
 
-/// Yalnızca DEBUG derlemesinde, `-SporTakipSmokeTest` argümanıyla açıldığında çalışır.
-/// Temel akışları gerçek veritabanı üzerinde uçtan uca dener ve sonucu
-/// Documents/smoke_result.txt dosyasına yazar (CI bu dosyayı okur).
+/// Yalnızca DEBUG derlemesinde, başlatma argümanlarıyla çalışan kontroller (CI kullanır):
+///  - `-SporTakipSmokeTest`: Entegrasyon testleri. Her senaryo kendi **bellek içi** veritabanında
+///    çalışır; gerçek kullanıcı verisine dokunmaz. Sonuç: Documents/smoke_result.txt
+///  - `-SporTakipMigrationCheck`: Eski sürümün oluşturduğu GERÇEK veritabanının yeni şemayla
+///    açıldığını ve verinin korunduğunu doğrular. Sonuç: Documents/migration_result.txt
+@MainActor
 enum SmokeTest {
     static let argument = "-SporTakipSmokeTest"
+    static let migrationArgument = "-SporTakipMigrationCheck"
 
     static var isRequested: Bool { ProcessInfo.processInfo.arguments.contains(argument) }
+    static var isMigrationCheckRequested: Bool { ProcessInfo.processInfo.arguments.contains(migrationArgument) }
 
-    static func run(context: ModelContext) {
-        var failures: [String] = []
-        func check(_ c: Bool, _ m: String) { if !c { failures.append(m) } }
-
-        do {
-            // 1) Örnek program import
-            try SampleProgram.install(context: context)
-            let importer = ProgramImporter(context: context)
-            guard let program = importer.program(withProgramId: "full_body_abc") else { throw Fail("program yok") }
-            check(program.isActive, "program aktif değil")
-            check(program.days.map(\.dayId) == ["A", "B", "C"], "günler hatalı: \(program.days.map(\.dayId))")
-            check(program.nextDay?.dayId == "A", "ilk gün A değil")
-            check(HistoryService.exercise("dumbbell_bench_press", context) != nil, "alternatif hareket kataloğa eklenmedi")
-
-            // 2) A antrenmanı
-            let service = WorkoutService(context: context)
-            let dayA = program.days[0]
-            let s1 = service.start(day: dayA)
-            check(s1.exercises.count == dayA.exercises.count, "hareket sayısı uyuşmuyor")
-            let legPress = s1.sortedExercises[0]
-            check(legPress.sets.count == 4, "leg press 1 ısınma + 3 set olmalı, bulunan \(legPress.sets.count)")
-            for se in s1.sortedExercises {
-                for set in se.sortedSets where set.kind == .working {
-                    set.weight = se === legPress ? 100 : 20
-                    set.reps = se === legPress ? 12 : 9
-                    _ = service.complete(set, previous: nil)
-                }
-            }
-            check(s1.completedWorkingSets.count == dayA.exercises.reduce(0) { $0 + $1.sets }, "tamamlanan set sayısı")
-            service.finish(s1)
-            check(s1.isFinished, "antrenman bitmedi")
-            check(legPress.sets.count == 3, "boş ısınma seti silinmedi")
-            check(program.lastCompletedDayId == "A" && program.nextDay?.dayId == "B", "rotasyon A→B çalışmadı")
-
-            // 3) B'yi başlat ve bitir → sıradaki C (hafta değişse de sıfırlanmaz)
-            let s2 = service.start(day: program.nextDay!)
-            if let first = s2.sortedExercises.first, let set = first.sortedSets.last {
-                set.weight = 10; set.reps = 10; _ = service.complete(set, previous: nil)
-            }
-            service.finish(s2)
-            check(program.nextDay?.dayId == "C", "rotasyon B→C çalışmadı")
-
-            // 4) Tekrar A: önceki ağırlık hatırlanmalı, artış önerisi gelmeli ama otomatik uygulanmamalı
-            let s3 = service.start(day: dayA)
-            let lp3 = s3.sortedExercises[0]
-            let working3 = lp3.sortedSets.filter { $0.kind == .working }
-            check(working3.allSatisfy { $0.weight == 100 }, "son ağırlık doldurulmadı")
-            let prev = HistoryService.lastPerformance(of: lp3.exerciseId, context, excluding: s3.uid)
-            let advice = HistoryService.progressionAdvice(for: lp3, previous: prev)
-            if case .increaseWeight(let from, let to) = advice.kind {
-                check(from == 100 && to == 102.5, "öneri miktarı: \(from)→\(to)")
-            } else {
-                failures.append("artış önerisi yok: \(advice.message)")
-            }
-            check(working3.allSatisfy { $0.weight == 100 }, "öneri otomatik uygulandı")
-
-            // 5) Alternatifle değiştirme: geçmiş ayrı exercise_id altında
-            let chest = s3.sortedExercises[1]
-            if let alt = HistoryService.exercise("dumbbell_bench_press", context) {
-                service.replace(chest, with: alt)
-                check(chest.exerciseId == "dumbbell_bench_press" && chest.replacedExerciseId == "machine_chest_press", "değiştirme hatalı")
-                check(chest.sortedSets.filter { $0.kind == .working }.allSatisfy { $0.weight == nil }, "dambıl geçmişi makineden ayrı olmalı")
-            }
-            // Set ekle/sil ve sıralama
-            let before = chest.sets.count
-            let added = service.addSet(to: chest, kind: .working)
-            check(chest.sets.count == before + 1, "set eklenmedi")
-            service.delete(added)
-            check(chest.sets.count == before, "set silinmedi")
-            service.move(chest, by: -1)
-            check(s3.sortedExercises.first?.uid == chest.uid, "sıra değişmedi")
-            // Yarım kalan antrenman: bitirmeden aktif olarak kalmalı
-            check(HistoryService.activeSession(context)?.uid == s3.uid, "yarım antrenman bulunamadı")
-            service.discard(s3)
-
-            // 6) Hatalı JSON: veri değişmemeli
-            let sessionCount = HistoryService.allSessions(context).count
-            let bad = ProgramSchema.validate(text: "{\"schema_version\":\"1.0\",\"program_id\":\"x\"}")
-            check(!bad.isValid && !bad.errors.isEmpty, "hatalı JSON kabul edildi")
-
-            // 7) Program güncelleme: yeni versiyon, geçmiş korunur, rotasyon korunur
-            guard let url = Bundle.main.url(forResource: "sample_program", withExtension: "json"),
-                  let text = try? String(contentsOf: url, encoding: .utf8),
-                  var obj = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else { throw Fail("örnek okunamadı") }
-            obj["program_version"] = 2
-            if var workouts = obj["workouts"] as? [[String: Any]] {
-                workouts.removeLast() // C gününü kaldır
-                obj["workouts"] = workouts
-            }
-            let v2Text = String(decoding: try JSONSerialization.data(withJSONObject: obj), as: UTF8.self)
-            let v2 = ProgramSchema.validate(text: v2Text)
-            guard let draft2 = v2.draft else { throw Fail("v2 geçersiz: \(v2.errors)") }
-            try importer.apply(draft: draft2, sourceJSON: v2Text, mode: .update(programUID: program.uid), activate: true)
-            check(program.versions.count == 2, "versiyon arşivlenmedi")
-            check(program.currentVersion?.declaredVersion == 2, "güncel versiyon 2 değil")
-            check(program.days.count == 2, "yeni versiyon gün sayısı")
-            check(HistoryService.allSessions(context).count == sessionCount, "güncelleme geçmişi değiştirdi")
-            check(program.nextDay?.dayId == "A", "C kaldırılınca sıra A'ya dönmeli (son: B)")
-            check(HistoryService.performances(of: "leg_press", context).count == 1, "hareket geçmişi kayboldu")
-
-            // 8) Export
-            if let v = program.currentVersion {
-                let json = ProgramExporter.json(for: v, context: context)
-                check(ProgramSchema.validate(text: json).isValid, "export edilen JSON geçersiz")
-            }
-            let perf = PerformanceExporter.export(days: 30, context: context)
-            check((try? JSONSerialization.jsonObject(with: Data(perf.utf8))) != nil, "performans export JSON değil")
-
-            // 9) Yedek → geri yükleme
-            context.insert(BodyMeasurement(bodyWeight: 82.5, waist: 94))
-            try context.save()
-            let backup = BackupService(context: context)
-            let data = try backup.makeBackup()
-            let file = try BackupFile.decode(data)
-            let summary = try backup.restore(file)
-            check(summary.sessions == 2 && summary.programs == 1 && summary.measurements == 1, "geri yükleme sayıları: \(summary)")
-            let restored = ProgramImporter(context: context).program(withProgramId: "full_body_abc")
-            check(restored?.versions.count == 2, "geri yüklenen versiyonlar")
-            check(HistoryService.performances(of: "leg_press", context).first?.completedWorkingSets.count == 3, "geri yüklenen setler")
-            check(HistoryService.lastUsedWeight(of: "leg_press", context) == 100, "geri yüklenen ağırlık")
-        } catch {
-            failures.append("hata: \(error)")
-        }
-
-        let result = failures.isEmpty ? "OK" : "FAIL\n" + failures.joined(separator: "\n")
-        let url = URL.documentsDirectory.appending(path: "smoke_result.txt")
-        try? result.write(to: url, atomically: true, encoding: .utf8)
-        print("SMOKE_RESULT:", result)
+    static func runRequested(context: ModelContext) {
+        if isMigrationCheckRequested { MigrationCheck.run(context: context) }
+        if isRequested { IntegrationTests.runAll() }
     }
 
-    struct Fail: Error, CustomStringConvertible {
-        var description: String
-        init(_ d: String) { description = d }
+    static func write(_ text: String, to file: String) {
+        let url = URL.documentsDirectory.appending(path: file)
+        try? text.write(to: url, atomically: true, encoding: .utf8)
+        print("\(file):", text)
+    }
+}
+
+struct TestFailure: Error, CustomStringConvertible {
+    var description: String
+    init(_ d: String) { description = d }
+}
+
+/// Basit test yardımcısı
+final class Checker {
+    var failures: [String] = []
+    let scenario: String
+    init(_ scenario: String) { self.scenario = scenario }
+    func check(_ c: Bool, _ m: @autoclosure () -> String) { if !c { failures.append("[\(scenario)] \(m())") } }
+    func near(_ a: Double?, _ b: Double, _ m: String, tol: Double = 0.01) {
+        guard let a else { failures.append("[\(scenario)] \(m): nil"); return }
+        if abs(a - b) > tol { failures.append("[\(scenario)] \(m): \(a) ≠ \(b)") }
+    }
+}
+
+// MARK: - Entegrasyon testleri (bellek içi)
+
+@MainActor
+enum IntegrationTests {
+    typealias Scenario = (name: String, run: @MainActor (ModelContext, Checker) throws -> Void)
+
+    static let scenarios: [Scenario] = [
+        ("temel akış ve rotasyon", { try IntegrationTests.basicFlow($0, $1) }),
+        ("tekrar değerleri otomatik doldurulmaz", { try IntegrationTests.noAutoFill($0, $1) }),
+        ("alternatif seçiminde geçmiş korunur", { try IntegrationTests.replacementPreservesHistory($0, $1) }),
+        ("program güncellemesi geçmişi korur + fark", { try IntegrationTests.programUpdatePreservesHistory($0, $1) }),
+        ("ev rutini ana rotasyonu etkilemez", { try IntegrationTests.homeRoutineIsolation($0, $1) }),
+        ("kg/lb tutarlılığı", { try IntegrationTests.unitsConsistency($0, $1) }),
+        ("ekipman profili ve öneri motoru", { try IntegrationTests.equipmentProfile($0, $1) }),
+        ("süre ölçümü", { try IntegrationTests.timingBreakdown($0, $1) }),
+        ("dinlenme sayacı kalıcılığı", { try IntegrationTests.restTimerPersistence($0, $1) }),
+        ("yedek v2 gidiş-dönüş", { try IntegrationTests.backupRoundtrip($0, $1) }),
+        ("performans dışa aktarımı 1.1", { try IntegrationTests.performanceExport($0, $1) }),
+    ]
+
+    static func makeContext() throws -> ModelContext {
+        let config = ModelConfiguration(isStoredInMemoryOnly: true)
+        let container = try ModelContainer(for: Schema(AppSchema.models), configurations: config)
+        let ctx = ModelContext(container)
+        ctx.autosaveEnabled = false
+        // Kapsayıcı bağlamla birlikte yaşamalı
+        containers.append(container)
+        return ctx
+    }
+
+    private static var containers: [ModelContainer] = []
+
+    static func runAll() {
+        let savedUnit = AppSettings.defaults.string(forKey: SettingsKey.weightUnit)
+        AppSettings.defaults.set(WeightUnit.kg.rawValue, forKey: SettingsKey.weightUnit)
+        defer { AppSettings.defaults.set(savedUnit ?? WeightUnit.kg.rawValue, forKey: SettingsKey.weightUnit) }
+
+        var failures: [String] = []
+        var passed = 0
+        for s in scenarios {
+            let c = Checker(s.name)
+            do {
+                let ctx = try makeContext()
+                try s.run(ctx, c)
+            } catch {
+                c.failures.append("[\(s.name)] hata: \(error)")
+            }
+            if c.failures.isEmpty { passed += 1 } else { failures += c.failures }
+            AppSettings.defaults.set(WeightUnit.kg.rawValue, forKey: SettingsKey.weightUnit)
+        }
+        containers.removeAll()
+        let header = "\(passed)/\(scenarios.count) senaryo geçti"
+        SmokeTest.write(failures.isEmpty ? "OK\n\(header)" : "FAIL\n\(header)\n" + failures.joined(separator: "\n"),
+                        to: "smoke_result.txt")
+    }
+
+    // MARK: Yardımcılar
+
+    static func sampleProgram(_ ctx: ModelContext) throws -> Program {
+        try SampleProgram.install(context: ctx)
+        guard let p = ProgramImporter(context: ctx).program(withProgramId: "full_body_abc") else { throw TestFailure("örnek program yok") }
+        return p
+    }
+
+    /// Bir hareketin bütün çalışma setlerini verilen değerlerle tamamlar
+    static func completeAll(_ se: SessionExercise, weight: Double?, reps: Int, service: WorkoutService, at: Date = .now) {
+        for set in se.sortedSets where set.kind == .working {
+            set.weight = weight
+            set.reps = reps
+            _ = service.complete(set, at: at)
+        }
+    }
+
+    static func sampleJSON(_ edit: (inout [String: Any]) -> Void) throws -> String {
+        guard let url = Bundle.main.url(forResource: "sample_program", withExtension: "json"),
+              let text = try? String(contentsOf: url, encoding: .utf8),
+              var obj = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else { throw TestFailure("örnek okunamadı") }
+        edit(&obj)
+        return String(decoding: try JSONSerialization.data(withJSONObject: obj), as: UTF8.self)
+    }
+
+    static func importJSON(_ text: String, _ ctx: ModelContext, mode: ImportMode = .createNew, activate: Bool = true) throws -> Program {
+        let r = ProgramSchema.validate(text: text)
+        guard let d = r.draft, r.errors.isEmpty else { throw TestFailure("geçersiz JSON: \(r.errors)") }
+        return try ProgramImporter(context: ctx).apply(draft: d, sourceJSON: text, mode: mode, activate: activate)
+    }
+
+    // MARK: 1) Temel akış (eski duman testinin yeni API ile karşılığı)
+
+    static func basicFlow(_ ctx: ModelContext, _ c: Checker) throws {
+        let program = try sampleProgram(ctx)
+        c.check(program.isActive, "program aktif değil")
+        c.check(program.days.map(\.dayId) == ["A", "B", "C"], "günler: \(program.days.map(\.dayId))")
+        c.check(program.nextDay?.dayId == "A", "ilk gün A değil")
+        let service = WorkoutService(context: ctx)
+        let dayA = program.days[0]
+        let s1 = service.start(day: dayA)
+        c.check(s1.category == "gym", "kategori gym olmalı")
+        let legPress = s1.sortedExercises[0]
+        c.check(legPress.sets.count == 4, "leg press 1 ısınma + 3 set olmalı: \(legPress.sets.count)")
+        for se in s1.sortedExercises { completeAll(se, weight: se === legPress ? 100 : 20, reps: se === legPress ? 12 : 9, service: service) }
+        c.check(s1.completedWorkingSets.count == dayA.exercises.reduce(0) { $0 + $1.sets }, "tamamlanan set sayısı")
+        service.finish(s1)
+        c.check(s1.isFinished, "antrenman bitmedi")
+        c.check(legPress.sets.count == 3, "boş ısınma seti silinmedi")
+        c.check(program.nextDay?.dayId == "B", "rotasyon A→B")
+        c.check(s1.planAdherence.skipped == 0, "atlanan set olmamalı")
+
+        let s2 = service.start(day: program.nextDay!)
+        if let first = s2.sortedExercises.first, let set = first.sortedSets.last {
+            set.weight = 10; set.reps = 10; _ = service.complete(set)
+        }
+        service.finish(s2)
+        c.check(program.nextDay?.dayId == "C", "rotasyon B→C")
+        c.check(s2.planAdherence.skipped > 0, "B'de yapılmayan setler atlanan sayılmalı")
+
+        let s3 = service.start(day: dayA)
+        let lp3 = s3.sortedExercises[0]
+        let working3 = lp3.sortedSets.filter { $0.kind == .working }
+        c.check(working3.allSatisfy { $0.weight == 100 }, "son ağırlık doldurulmadı")
+        c.check(working3.allSatisfy { $0.reps == nil }, "tekrarlar önceden doldurulmamalı")
+        let advice = HistoryService.suggestion(for: lp3, ctx)
+        c.check(advice.decision == .increase, "artış önerisi bekleniyordu: \(advice.headline)")
+        c.near(advice.suggestedWeight, 102.5, "önerilen ağırlık")
+        c.check(!advice.reasons.isEmpty, "gerekçe yok")
+        c.check(working3.allSatisfy { $0.weight == 100 }, "öneri otomatik uygulandı")
+        service.applyWeight(102.5, to: lp3)
+        c.check(working3.allSatisfy { $0.weight == 102.5 }, "onaylı uygulama çalışmadı")
+        c.check(HistoryService.activeSession(ctx)?.uid == s3.uid, "yarım antrenman bulunamadı")
+        service.discard(s3)
+
+        let bad = ProgramSchema.validate(text: "{\"schema_version\":\"1.0\",\"program_id\":\"x\"}")
+        c.check(!bad.isValid && !bad.errors.isEmpty, "hatalı JSON kabul edildi")
+    }
+
+    // MARK: 2) Otomatik doldurma yok
+
+    static func noAutoFill(_ ctx: ModelContext, _ c: Checker) throws {
+        let program = try sampleProgram(ctx)
+        let service = WorkoutService(context: ctx)
+        let s = service.start(day: program.days[0])
+        let chest = s.sortedExercises[1]
+        let set = chest.sortedSets[0]
+        set.weight = nil
+        set.reps = nil
+        c.check(service.complete(set) == .needsReps, "tekrarsız set tamamlanmamalı")
+        c.check(!set.isCompleted && set.reps == nil, "tekrar uydurulmamalı")
+        set.reps = 10
+        c.check(service.complete(set) == .needsWeight, "makinede ağırlıksız set tamamlanmamalı")
+        c.check(set.weight == nil, "ağırlık uydurulmamalı")
+        set.weight = 40
+        c.check(service.complete(set) == .completed, "geçerli set tamamlanmalı")
+
+        // Taraf bazlı
+        chest.perSide = true
+        let s2 = chest.sortedSets[1]
+        s2.weight = 40
+        s2.repsLeft = 10
+        c.check(service.complete(s2) == .needsBothSides, "tek taraf yetmemeli")
+        s2.repsRight = 8
+        c.check(service.complete(s2) == .completed && s2.reps == 8, "zayıf taraf esas alınmalı: \(String(describing: s2.reps))")
+        chest.perSide = false
+
+        // Süre bazlı
+        let row = s.sortedExercises[2]
+        row.tracking = .time
+        row.equipmentRaw = Equipment.bodyweight.rawValue
+        let t1 = row.sortedSets[0]
+        t1.weight = nil
+        c.check(service.complete(t1) == .needsDuration, "süresiz set tamamlanmamalı")
+        let start = Date().addingTimeInterval(-40)
+        service.startSet(t1, at: start)
+        c.check(service.complete(t1, at: start.addingTimeInterval(40)) == .completed, "başlatılan süreli set")
+        c.check(t1.durationSeconds == 40, "ölçülen süre 40 sn olmalı: \(String(describing: t1.durationSeconds))")
+
+        // Bitirince dokunulmamış setler silinir, plan karşılaştırmasında atlanan olur
+        service.finish(s)
+        c.check(!s.sortedExercises[3].sets.contains { !$0.isCompleted && $0.reps == nil }, "dokunulmamış setler kaydedildi")
+        c.check(s.planAdherence.skipped > 0, "atlanan setler sayılmadı")
+        c.check(s.sortedExercises.count == program.days[0].exercises.count, "plandaki hareketler korunmalı (atlanan olarak)")
+    }
+
+    // MARK: 3) Hareket değişimi
+
+    static func replacementPreservesHistory(_ ctx: ModelContext, _ c: Checker) throws {
+        let program = try sampleProgram(ctx)
+        let service = WorkoutService(context: ctx)
+        let s = service.start(day: program.days[0])
+        let originalCount = s.exercises.count
+        let chest = s.sortedExercises[1]
+        let plannedBefore = chest.plannedSets
+        let firstSet = chest.sortedSets.first { $0.kind == .working }!
+        firstSet.weight = 50; firstSet.reps = 10
+        c.check(service.complete(firstSet) == .completed, "ilk set tamamlanmalı")
+        guard let alt = HistoryService.exercise("dumbbell_bench_press", ctx) else { throw TestFailure("alternatif yok") }
+        let newSE = service.replace(chest, with: alt)
+
+        c.check(newSE !== chest, "tamamlanmış set varken kayıt bölünmeli")
+        c.check(chest.exerciseId == "machine_chest_press", "eski kayıt exercise_id'sini korumalı")
+        c.check(chest.completedWorkingSets.count == 1 && chest.sets.count == 1, "eski kayıtta yalnızca tamamlanan set kalmalı")
+        c.check(chest.sets.first?.weight == 50 && chest.sets.first?.reps == 10, "tamamlanan set değişmemeli")
+        c.check(newSE.exerciseId == "dumbbell_bench_press", "yeni kayıt alternatif olmalı")
+        c.check(newSE.replacedExerciseId == "machine_chest_press", "yerine geçtiği hareket kaydedilmeli")
+        c.check(chest.plannedSets + newSE.plannedSets == plannedBefore, "planlanan setler paylaştırılmalı")
+        c.check(newSE.templateEntryId == chest.templateEntryId, "program kaydı korunmalı")
+        c.check(newSE.sets.allSatisfy { !$0.isCompleted && $0.reps == nil }, "yeni setler boş başlamalı")
+        c.check(newSE.sortedSets.filter { $0.kind == .working }.allSatisfy { $0.weight == nil }, "dambıl geçmişi makineden ayrı olmalı")
+        c.check(s.exercises.count == originalCount + 1, "hareket sayısı +1")
+        let orders = s.sortedExercises.map(\.order)
+        c.check(Set(orders).count == orders.count, "sıralar benzersiz olmalı: \(orders)")
+        c.check(s.sortedExercises[2].uid == newSE.uid, "alternatif hemen sonra gelmeli")
+
+        completeAll(newSE, weight: 20, reps: 10, service: service)
+        service.finish(s)
+        let machine = HistoryService.performances(of: "machine_chest_press", ctx)
+        c.check(machine.count == 1 && machine[0].completedWorkingSets.count == 1, "makine geçmişi korunmalı")
+        let db = HistoryService.performances(of: "dumbbell_bench_press", ctx)
+        c.check(db.count == 1 && db[0].completedWorkingSets.count == newSE.plannedSets, "dambıl geçmişi ayrı tutulmalı")
+        c.check(chest.skippedSets + newSE.skippedSets == 0, "bölünmüş hareket plan uyumunu bozmamalı")
+
+        // Hiç set yapılmadan değişim: yerinde
+        let s2 = service.start(day: program.days[0])
+        let chest2 = s2.sortedExercises[1]
+        let r = service.replace(chest2, with: alt)
+        c.check(r === chest2 && chest2.exerciseId == "dumbbell_bench_press", "set yokken yerinde değişmeli")
+        c.check(s2.exercises.count == originalCount, "yerinde değişimde hareket sayısı aynı")
+        // Önceki dambıl ağırlığı hatırlanmalı
+        c.check(chest2.sortedSets.filter { $0.kind == .working }.allSatisfy { $0.weight == 20 }, "alternatifin son ağırlığı")
+        service.discard(s2)
+    }
+
+    // MARK: 4) Program güncelleme
+
+    static func programUpdatePreservesHistory(_ ctx: ModelContext, _ c: Checker) throws {
+        let program = try sampleProgram(ctx)
+        let service = WorkoutService(context: ctx)
+        let s1 = service.start(day: program.days[0])
+        for se in s1.sortedExercises { completeAll(se, weight: 30, reps: 10, service: service) }
+        service.finish(s1)
+        let snapshot = s1.sortedExercises.map { "\($0.exerciseId):\($0.repsMin)-\($0.repsMax):\($0.plannedSets)" }
+        guard let oldVersion = program.currentVersion, let oldDraft = ProgramExporter.draft(for: oldVersion, context: ctx) else {
+            throw TestFailure("eski versiyon yok")
+        }
+
+        let v2 = try sampleJSON { obj in
+            obj["program_version"] = 2
+            obj["schema_version"] = "1.1"
+            guard var workouts = obj["workouts"] as? [[String: Any]] else { return }
+            workouts.removeLast()                                   // C kaldırıldı
+            if var exs = workouts[0]["exercises"] as? [[String: Any]] {
+                exs[0]["reps_min"] = 6; exs[0]["reps_max"] = 8         // leg_press hedefi değişti
+                exs[1]["exercise_id"] = "smith_bench_press"            // hareket değişti (yeni kimlik)
+                exs[1]["name"] = "Smith Bench Press"
+                exs[1]["equipment"] = "smith_machine"
+                workouts[0]["exercises"] = exs
+            }
+            obj["workouts"] = workouts
+        }
+        let r = ProgramSchema.validate(text: v2)
+        guard let newDraft = r.draft else { throw TestFailure("v2 geçersiz: \(r.errors)") }
+        let diff = ProgramDiff.compute(old: oldDraft, new: newDraft)
+        c.check(!diff.isEmpty, "fark boş olmamalı")
+        c.check(diff.days.contains { $0.dayId == "C" && $0.status == .removed }, "C günü kaldırıldı görünmeli")
+        let aLines = diff.days.first { $0.dayId == "A" }?.lines.map(\.text).joined(separator: " | ") ?? ""
+        c.check(aLines.contains("Smith Bench Press"), "yeni hareket farkta görünmeli: \(aLines)")
+        c.check(aLines.contains("6-8"), "tekrar değişikliği farkta görünmeli: \(aLines)")
+
+        try ProgramImporter(context: ctx).apply(draft: newDraft, sourceJSON: v2, mode: .update(programUID: program.uid), activate: true)
+        c.check(program.versions.count == 2 && program.currentVersion?.declaredVersion == 2, "versiyonlama")
+        c.check(program.sortedVersions.last?.days.count == 3, "eski versiyon arşivde eksiksiz kalmalı")
+        c.check(HistoryService.finishedSessions(ctx).count == 1, "geçmiş antrenman sayısı değişmemeli")
+        let after = s1.sortedExercises.map { "\($0.exerciseId):\($0.repsMin)-\($0.repsMax):\($0.plannedSets)" }
+        c.check(after == snapshot, "geçmiş kayıtlar program güncellemesinden etkilenmemeli")
+        c.check(HistoryService.performances(of: "machine_chest_press", ctx).count == 1, "programdan çıkan hareketin geçmişi korunmalı")
+        c.check(HistoryService.lastUsedWeight(of: "leg_press", ctx) == 30, "son ağırlık korunmalı")
+        c.check(program.nextDay?.dayId == "B", "rotasyon korunmalı")
+
+        // Yeni versiyonla antrenman: hedefler yeni, ağırlık geçmişten
+        let s2 = service.start(day: program.days[0])
+        c.check(s2.sortedExercises[0].repsMax == 8, "yeni hedef kullanılmalı")
+        c.check(s2.sortedExercises[0].sortedSets.filter { $0.kind == .working }.allSatisfy { $0.weight == 30 }, "geçmiş ağırlık")
+        c.check(s2.programVersion == 2, "antrenman yeni versiyona bağlı olmalı")
+        service.discard(s2)
+    }
+
+    // MARK: 5) Ev rutini
+
+    static func homeRoutineIsolation(_ ctx: ModelContext, _ c: Checker) throws {
+        let gym = try sampleProgram(ctx)
+        let service = WorkoutService(context: ctx)
+        let s1 = service.start(day: gym.days[0])
+        completeAll(s1.sortedExercises[0], weight: 100, reps: 10, service: service)
+        service.finish(s1)
+        c.check(gym.nextDay?.dayId == "B", "ön koşul: sıradaki B")
+
+        var plank = RoutineBuilderView.Item()
+        plank.name = "Plank"; plank.tracking = .time; plank.sets = 3; plank.durationMin = 30; plank.durationMax = 60
+        var deadBug = RoutineBuilderView.Item()
+        deadBug.name = "Dead Bug"; deadBug.tracking = .reps; deadBug.perSide = true; deadBug.repsMin = 8; deadBug.repsMax = 12
+        let draft = RoutineBuilderView.makeDraft(name: "Akşam core", type: .core, items: [plank, deadBug])
+        let json = try ProgramDocument(draft: draft).jsonString()
+        let home = try importJSON(json, ctx, activate: true)
+
+        c.check(home.isHomeRoutine && home.routineType == "core", "ev rutini kategorisi")
+        c.check(!home.isActive, "ev rutini aktif program olmamalı")
+        c.check(gym.isActive, "ana program aktif kalmalı")
+        c.check(ProgramImporter.activeProgram(ctx)?.uid == gym.uid, "aktif program ana program olmalı")
+        let te = home.days[0].sortedExercises
+        c.check(te[0].tracking == .time && te[0].durationMin == 30 && te[0].durationMax == 60, "süre hedefi")
+        c.check(te[1].perSide, "taraf bazlı")
+
+        let s2 = service.start(day: home.days[0])
+        c.check(s2.isHome, "ev antrenmanı kategorisi")
+        let p = s2.sortedExercises[0]
+        for set in p.sortedSets { set.durationSeconds = 45; _ = service.complete(set) }
+        service.finish(s2)
+        c.check(gym.nextDay?.dayId == "B", "ev rutini ana rotasyonu değiştirmemeli")
+        c.check(gym.lastCompletedDayId == "A", "ana programın son günü değişmemeli")
+        ProgramImporter(context: ctx).setActive(home)
+        c.check(!home.isActive && gym.isActive, "ev rutini aktif yapılamamalı")
+
+        // Ev rutini dışa aktarımı şemaya uygun ve kategorisini korur
+        if let v = home.currentVersion {
+            let exported = ProgramExporter.json(for: v, context: ctx)
+            let r = ProgramSchema.validate(text: exported)
+            c.check(r.isValid && r.draft?.category == "home", "ev rutini dışa aktarımı")
+        }
+    }
+
+    // MARK: 6) Birimler
+
+    static func unitsConsistency(_ ctx: ModelContext, _ c: Checker) throws {
+        AppSettings.defaults.set(WeightUnit.lb.rawValue, forKey: SettingsKey.weightUnit)
+        let json = try sampleJSON { obj in
+            obj["schema_version"] = "1.1"
+            obj["weight_unit"] = "lb"
+            if var workouts = obj["workouts"] as? [[String: Any]], var exs = workouts[0]["exercises"] as? [[String: Any]] {
+                exs[0]["target_weight"] = 100
+                workouts[0]["exercises"] = exs
+                obj["workouts"] = workouts
+            }
+        }
+        let program = try importJSON(json, ctx)
+        let te = program.days[0].sortedExercises[0]
+        c.near(te.targetWeight, 45.359237, "hedef ağırlık kg olarak saklanmalı", tol: 0.0001)
+        let service = WorkoutService(context: ctx)
+        let s = service.start(day: program.days[0])
+        let lp = s.sortedExercises[0]
+        let w = lp.sortedSets.first { $0.kind == .working }?.weight
+        c.near(w, 45.359237, "geçmiş yokken hedef ağırlık ön doldurulmalı", tol: 0.0001)
+        c.check(UnitFormat.weight(w ?? 0, unit: .lb) == "100 lb", "lb gösterimi: \(UnitFormat.weight(w ?? 0, unit: .lb))")
+        c.check(Fmt.weight(w) == "100 lb", "Fmt seçili birimi kullanmalı: \(Fmt.weight(w))")
+        c.check(AppSettings.increment(for: .machine) > 2.2 && AppSettings.increment(for: .machine) < 2.3, "lb artışı kg'a çevrilmeli (5 lb)")
+
+        completeAll(lp, weight: w, reps: 12, service: service)
+        service.finish(s)
+        let advice = HistoryService.suggestion(for: lp, ctx, includeOwnSession: true)
+        c.check(advice.decision == .increase, "artış önerisi")
+        c.check(advice.headline.contains("100 lb") && advice.headline.contains("105 lb"), "öneri lb ile yazılmalı: \(advice.headline)")
+
+        if let v = program.currentVersion {
+            let out = ProgramExporter.json(for: v, context: ctx)
+            c.check(out.contains("\"target_weight\" : 100") || out.contains("\"target_weight\":100"), "dışa aktarılan hedef ağırlık lb olmalı")
+        }
+        let perf = PerformanceExporter.export(days: 30, context: ctx)
+        guard let obj = try JSONSerialization.jsonObject(with: Data(perf.utf8)) as? [String: Any] else { throw TestFailure("export JSON değil") }
+        c.check(obj["weight_unit"] as? String == "lb", "performans dışa aktarımı birimi")
+        let sessions = obj["sessions"] as? [[String: Any]] ?? []
+        let firstSet = ((sessions.first?["exercises"] as? [[String: Any]])?.first?["sets"] as? [[String: Any]])?.first
+        c.near(firstSet?["weight"] as? Double, 100, "dışa aktarılan set ağırlığı lb olmalı")
+
+        // Birim değişimi kayıtlı veriyi değiştirmez
+        AppSettings.defaults.set(WeightUnit.kg.rawValue, forKey: SettingsKey.weightUnit)
+        c.near(lp.sortedSets.first { $0.kind == .working }?.weight, 45.359237, "birim değişince veri değişmemeli", tol: 0.0001)
+        c.check(Fmt.weight(45.359237) == "45,36 kg", "kg gösterimi: \(Fmt.weight(45.359237))")
+    }
+
+    // MARK: 7) Ekipman profili
+
+    static func equipmentProfile(_ ctx: ModelContext, _ c: Checker) throws {
+        let program = try sampleProgram(ctx)
+        guard let lateral = HistoryService.exercise("dumbbell_lateral_raise", ctx) else { throw TestFailure("hareket yok") }
+        lateral.availableWeights = [4, 6, 8, 10, 12.5]
+        lateral.seatSettings = "Bank 3"
+        lateral.loadMode = .perDumbbell
+        lateral.formNotes = "Dirsek hafif bükük"
+        try ctx.save()
+
+        let service = WorkoutService(context: ctx)
+        let s1 = service.start(day: program.days[0])
+        let lr = s1.sortedExercises.first { $0.exerciseId == "dumbbell_lateral_raise" }!
+        c.check(lr.loadMode == .perDumbbell && lr.equipmentSnapshot.contains("Bank 3"), "profil antrenmana kopyalanmalı")
+        completeAll(lr, weight: 8, reps: 15, service: service)
+        c.near(lr.volume, 8 * 15 * 2 * Double(lr.completedWorkingSets.count), "dambıl başına hacim ×2")
+        service.finish(s1)
+
+        let s2 = service.start(day: program.days[0])
+        let lr2 = s2.sortedExercises.first { $0.exerciseId == "dumbbell_lateral_raise" }!
+        let a = HistoryService.suggestion(for: lr2, ctx)
+        c.check(a.decision == .increase, "artış önerisi")
+        c.near(a.suggestedWeight, 10, "öneri kullanılabilir bir sonraki ağırlık olmalı (8→10)")
+        // Son ağırlıkta artış yoksa: tut
+        lateral.availableWeights = [4, 6, 8]
+        let held = HistoryService.suggestion(for: lr2, ctx)
+        c.check(held.decision == .hold && !held.hasWeightChange, "daha ağır seçenek yoksa ağırlık değişmemeli")
+        lateral.availableWeights = []
+        lateral.incrementOverride = 1
+        c.near(HistoryService.suggestion(for: lr2, ctx).suggestedWeight, 9, "harekete özel artış adımı")
+        service.discard(s2)
+
+        // Düşüş: iki antrenman üst üste alt sınırın altında
+        let s3 = service.start(day: program.days[0])
+        let lr3 = s3.sortedExercises.first { $0.exerciseId == "dumbbell_lateral_raise" }!
+        completeAll(lr3, weight: 10, reps: 9, service: service)
+        service.finish(s3)
+        let s4 = service.start(day: program.days[0])
+        let lr4 = s4.sortedExercises.first { $0.exerciseId == "dumbbell_lateral_raise" }!
+        completeAll(lr4, weight: 10, reps: 8, service: service)
+        service.finish(s4)
+        let dec = HistoryService.suggestion(for: lr4, ctx, includeOwnSession: true)
+        c.check(dec.decision == .decrease, "art arda hedef altı → düşüş önerisi: \(dec.decision) \(dec.headline)")
+        c.check((dec.suggestedWeight ?? 99) < 10, "düşüş ağırlığı")
+    }
+
+    // MARK: 8) Süre ölçümü
+
+    static func timingBreakdown(_ ctx: ModelContext, _ c: Checker) throws {
+        let program = try sampleProgram(ctx)
+        let service = WorkoutService(context: ctx)
+        let s = service.start(day: program.days[0])
+        let t0 = s.startedAt
+        let lp = s.sortedExercises[0]
+        let chest = s.sortedExercises[1]
+        let lpw = lp.sortedSets.filter { $0.kind == .working }
+        func done(_ set: SetEntry, start: TimeInterval?, end: TimeInterval) {
+            set.weight = 50; set.reps = 10
+            if let start { service.startSet(set, at: t0.addingTimeInterval(start)) }
+            _ = service.complete(set, at: t0.addingTimeInterval(end))
+        }
+        done(lpw[0], start: 60, end: 90)        // set 30 sn
+        done(lpw[1], start: 180, end: 210)      // dinlenme 90, set 30
+        done(chest.sortedSets[0], start: 330, end: 370) // geçiş 120, set 40
+        done(chest.sortedSets[1], start: nil, end: 500) // ölçülmemiş aralık 130
+        service.finish(s, at: t0.addingTimeInterval(600))
+        let t = s.timing
+        c.near(t.setTime, 100, "ölçülen set süresi")
+        c.check(t.measuredSetCount == 3, "ölçülen set sayısı")
+        c.near(t.rest, 90, "ölçülen dinlenme")
+        c.check(t.restCount == 1, "dinlenme sayısı")
+        c.near(t.transition, 120, "geçiş süresi")
+        c.near(t.unmeasured, 130, "ölçülmeyen aralık ayrı tutulmalı")
+        c.near(s.averageRest, 90, "ortalama dinlenme yalnızca ölçülenden")
+        c.near(t.total, 600, "toplam")
+
+        // Eski tip kayıt (başlangıç yok): ölçülmüş gibi gösterilmemeli
+        let s2 = service.start(day: program.days[0])
+        completeAll(s2.sortedExercises[0], weight: 50, reps: 10, service: service)
+        service.finish(s2)
+        c.check(!s2.timing.hasMeasurements && s2.averageRest == nil, "başlangıçsız kayıtta dinlenme ölçülmüş sayılmamalı")
+    }
+
+    // MARK: 9) Dinlenme sayacı
+
+    static func restTimerPersistence(_ ctx: ModelContext, _ c: Checker) throws {
+        let suite = "SporTakip.tests.\(UUID().uuidString)"
+        guard let d = UserDefaults(suiteName: suite) else { throw TestFailure("suite yok") }
+        defer { d.removePersistentDomain(forName: suite) }
+        let now = Date()
+        let t1 = RestTimer(defaults: d, sideEffects: false, now: now)
+        t1.start(seconds: 90, label: "Leg Press", now: now)
+        let t2 = RestTimer(defaults: d, sideEffects: false, now: now.addingTimeInterval(30))
+        c.check(t2.isRunning, "yeniden açılışta sayaç geri yüklenmeli")
+        c.check(t2.label == "Leg Press" && t2.totalSeconds == 90, "etiket ve toplam süre")
+        c.check(t2.remaining(at: now.addingTimeInterval(30)) == 60, "kalan süre: \(t2.remaining(at: now.addingTimeInterval(30)))")
+        t1.skip()
+        t2.skip()
+        let t3 = RestTimer(defaults: d, sideEffects: false, now: now)
+        c.check(!t3.isRunning, "atlanan sayaç geri gelmemeli")
+        t3.start(seconds: 10, label: "x", now: now.addingTimeInterval(-60))
+        let t4 = RestTimer(defaults: d, sideEffects: false, now: now)
+        c.check(!t4.isRunning, "süresi dolan sayaç geri yüklenmemeli")
+        c.check(d.object(forKey: RestTimer.Key.endDate) == nil, "süresi dolan kayıt temizlenmeli")
+    }
+
+    // MARK: 10) Yedek v2
+
+    static func backupRoundtrip(_ ctx: ModelContext, _ c: Checker) throws {
+        let program = try sampleProgram(ctx)
+        guard let lp = HistoryService.exercise("leg_press", ctx) else { throw TestFailure("leg press yok") }
+        lp.seatSettings = "Koltuk 5"; lp.availableWeights = [90, 100, 110]; lp.incrementOverride = 5
+        lp.loadMode = .total; lp.formNotes = "Dizler içe çökmesin"
+        let service = WorkoutService(context: ctx)
+        let s = service.start(day: program.days[0])
+        let se = s.sortedExercises[0]
+        se.perSide = true
+        let set = se.sortedSets.first { $0.kind == .working }!
+        set.weight = 100; set.repsLeft = 10; set.repsRight = 9
+        service.startSet(set, at: s.startedAt.addingTimeInterval(10))
+        _ = service.complete(set, at: s.startedAt.addingTimeInterval(40))
+        service.finish(s)
+        var routine = RoutineBuilderView.Item(); routine.name = "Kedi-deve"; routine.tracking = .time
+        _ = try importJSON(try ProgramDocument(draft: RoutineBuilderView.makeDraft(name: "Mobilite", type: .mobility, items: [routine])).jsonString(), ctx)
+        try ctx.save()
+
+        let data = try BackupService(context: ctx).makeBackup()
+        let file = try BackupFile.decode(data)
+        c.check(file.formatVersion == BackupFile.currentFormatVersion, "format sürümü")
+        let other = try makeContext()
+        let summary = try BackupService(context: other).restore(file)
+        c.check(summary.programs == 2 && summary.sessions == 1, "geri yükleme sayıları: \(summary)")
+        let lp2 = HistoryService.exercise("leg_press", other)
+        c.check(lp2?.seatSettings == "Koltuk 5" && lp2?.availableWeights == [90, 100, 110] && lp2?.incrementOverride == 5, "ekipman profili")
+        c.check(lp2?.formNotes == "Dizler içe çökmesin", "form notu")
+        let se2 = HistoryService.performances(of: "leg_press", other).first
+        let set2 = se2?.sortedSets.first { $0.isCompleted }
+        c.check(se2?.perSide == true && set2?.repsLeft == 10 && set2?.repsRight == 9, "taraf bazlı set")
+        c.check(set2?.startedAt != nil && se2?.equipmentSnapshot.contains("Koltuk 5") == true, "set başlangıcı ve ekipman kopyası")
+        let home = ProgramImporter(context: other).programs().first { $0.isHomeRoutine }
+        c.check(home?.routineType == "mobility" && home?.days.first?.sortedExercises.first?.tracking == .time, "ev rutini")
+
+        // v1 yedekleri okunmaya devam eder
+        var v1 = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
+        v1["formatVersion"] = 1
+        if var exs = v1["exercises"] as? [[String: Any]] {
+            for i in exs.indices { exs[i].removeValue(forKey: "seatSettings"); exs[i].removeValue(forKey: "availableWeights") }
+            v1["exercises"] = exs
+        }
+        let v1File = try BackupFile.decode(try JSONSerialization.data(withJSONObject: v1))
+        let third = try makeContext()
+        _ = try BackupService(context: third).restore(v1File)
+        c.check(HistoryService.exercise("leg_press", third)?.availableWeights == [], "v1 yedekte varsayılanlar")
+    }
+
+    // MARK: 11) Performans dışa aktarımı
+
+    static func performanceExport(_ ctx: ModelContext, _ c: Checker) throws {
+        let program = try sampleProgram(ctx)
+        HistoryService.exercise("leg_press", ctx)?.seatSettings = "Koltuk 4"
+        let service = WorkoutService(context: ctx)
+        let s = service.start(day: program.days[0])
+        let lp = s.sortedExercises[0]
+        let w = lp.sortedSets.filter { $0.kind == .working }
+        w[0].weight = 100; w[0].reps = 12
+        service.startSet(w[0], at: s.startedAt.addingTimeInterval(30))
+        _ = service.complete(w[0], at: s.startedAt.addingTimeInterval(60))
+        w[1].weight = 100; w[1].reps = 11
+        service.startSet(w[1], at: s.startedAt.addingTimeInterval(150))
+        _ = service.complete(w[1], at: s.startedAt.addingTimeInterval(180))
+        service.finish(s, at: s.startedAt.addingTimeInterval(1200))
+
+        let text = PerformanceExporter.export(days: 30, context: ctx)
+        guard let obj = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else { throw TestFailure("JSON değil") }
+        c.check(obj["schema_version"] as? String == "1.1", "şema sürümü")
+        guard let sess = (obj["sessions"] as? [[String: Any]])?.first else { throw TestFailure("oturum yok") }
+        let timing = sess["timing"] as? [String: Any]
+        c.check(timing?["measured_rest_seconds"] as? Int == 90, "ölçülen dinlenme: \(String(describing: timing?["measured_rest_seconds"]))")
+        c.check(timing?["measured_set_seconds"] as? Int == 60, "ölçülen set süresi")
+        c.check((sess["skipped_sets"] as? Int ?? 0) > 0, "atlanan setler")
+        c.check(sess["planned_sets"] as? Int == program.days[0].exercises.reduce(0) { $0 + $1.sets }, "planlanan setler")
+        let exs = sess["exercises"] as? [[String: Any]] ?? []
+        let lpRow = exs.first { $0["exercise_id"] as? String == "leg_press" }
+        let eq = lpRow?["equipment"] as? [String: Any]
+        c.check(eq?["seat_settings"] as? String == "Koltuk 4", "ekipman ayarı dışa aktarılmalı")
+        c.check(lpRow?["skipped_sets"] as? Int == 1, "hareket bazında atlanan set")
+        let sets = lpRow?["sets"] as? [[String: Any]] ?? []
+        c.check(sets.contains { $0["set_seconds"] as? Int == 30 }, "set süresi")
+        c.check(sets.contains { $0["rest_before_seconds"] as? Int == 90 }, "set öncesi dinlenme")
+        let summary = (obj["exercise_summaries"] as? [[String: Any]])?.first { $0["exercise_id"] as? String == "leg_press" }
+        c.check(summary?["progression_decision"] as? String != nil, "ilerleme kararı")
+        c.check((summary?["progression_reasons"] as? [String])?.isEmpty == false, "ilerleme gerekçeleri")
+    }
+}
+
+// MARK: - Gerçek veritabanı migrasyon kontrolü
+
+/// CI önce ESKİ sürümü (şema v1) kurup duman testini çalıştırır, sonra bu sürümü üzerine kurar.
+/// Burada eski verinin yeni şemayla eksiksiz okunduğu ve yeni alanların varsayılan aldığı doğrulanır.
+@MainActor
+enum MigrationCheck {
+    static func run(context ctx: ModelContext) {
+        let c = Checker("migrasyon")
+        let sessions = HistoryService.allSessions(ctx)
+        c.check(sessions.count == 2, "antrenman sayısı: \(sessions.count)")
+        c.check(sessions.allSatisfy { $0.isFinished && $0.category == "gym" }, "eski antrenmanlar gym kategorisinde ve bitmiş olmalı")
+        let lp = HistoryService.performances(of: "leg_press", ctx)
+        c.check(lp.count == 1, "leg press geçmişi: \(lp.count)")
+        let sets = lp.first?.completedWorkingSets ?? []
+        c.check(sets.count == 3 && sets.allSatisfy { $0.weight == 100 && $0.reps == 12 }, "leg press setleri")
+        c.check(sets.allSatisfy { $0.startedAt == nil && $0.durationSeconds == nil && $0.repsLeft == nil }, "yeni set alanları boş olmalı")
+        c.check(lp.first?.tracking == .reps && lp.first?.perSide == false && lp.first?.loadMode == .total, "yeni hareket alanları varsayılan")
+        c.check(sessions.allSatisfy { !$0.timing.hasMeasurements && $0.averageRest == nil }, "eski kayıtlar ölçülmüş süre gibi gösterilmemeli")
+        let program = ProgramImporter(context: ctx).program(withProgramId: "full_body_abc")
+        c.check(program != nil, "program yok")
+        c.check(program?.versions.count == 2 && program?.currentVersion?.declaredVersion == 2, "versiyonlar")
+        c.check(program?.category == "gym" && program?.isActive == true, "program kategorisi/aktifliği")
+        c.check(program?.nextDay?.dayId == "A", "rotasyon: \(program?.nextDay?.dayId ?? "-")")
+        c.check(ProgramImporter.activeProgram(ctx)?.programId == "full_body_abc", "aktif program bulunmalı")
+        c.check(HistoryService.exercise("leg_press", ctx)?.availableWeights == [], "ekipman profili varsayılanı")
+        let measurements = (try? ctx.fetch(FetchDescriptor<BodyMeasurement>())) ?? []
+        c.check(measurements.count == 1 && measurements.first?.bodyWeight == 82.5, "vücut ölçüsü")
+
+        // Yeni sürüm eski veri üzerinde çalışabilmeli: öneri, yeni antrenman, yedek
+        if let program, let day = program.nextDay {
+            let service = WorkoutService(context: ctx)
+            let s = service.start(day: day)
+            let lpNew = s.sortedExercises.first { $0.exerciseId == "leg_press" }
+            c.check(lpNew?.sortedSets.filter { $0.kind == .working }.allSatisfy { $0.weight == 100 } == true, "eski ağırlık hatırlanmalı")
+            if let lpNew {
+                let a = HistoryService.suggestion(for: lpNew, ctx)
+                c.check(a.decision == .increase, "eski geçmişle öneri: \(a.headline)")
+            }
+            service.discard(s)
+        }
+        do {
+            let file = try BackupFile.decode(try BackupService(context: ctx).makeBackup())
+            c.check(file.sessions.count == 2, "yedek")
+        } catch {
+            c.failures.append("yedek hatası: \(error)")
+        }
+        c.check(HistoryService.allSessions(ctx).count == 2, "kontrol sonrası veri değişmemeli")
+        SmokeTest.write(c.failures.isEmpty ? "OK" : "FAIL\n" + c.failures.joined(separator: "\n"), to: "migration_result.txt")
     }
 }
 #endif

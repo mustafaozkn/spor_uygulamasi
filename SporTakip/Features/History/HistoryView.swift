@@ -79,7 +79,7 @@ struct HistoryView: View {
             .navigationDestination(for: WorkoutSession.self) { SessionDetailView(session: $0) }
             .alert("Antrenman silinsin mi?", isPresented: Binding(get: { toDelete != nil }, set: { if !$0 { toDelete = nil } })) {
                 Button("Sil", role: .destructive) {
-                    if let s = toDelete { context.delete(s); try? context.save() }
+                    if let s = toDelete { context.delete(s); Persistence.save(context) }
                     toDelete = nil
                 }
                 Button("Vazgeç", role: .cancel) { toDelete = nil }
@@ -97,7 +97,7 @@ struct HistoryView: View {
                 StatTile(title: "Antrenman", value: "\(list.count)")
                 StatTile(title: "Set", value: "\(sets)")
                 StatTile(title: "Tekrar", value: "\(reps)")
-                StatTile(title: "Hacim", value: WeightFormat.volume(volume))
+                StatTile(title: "Hacim", value: Fmt.volume(volume))
             }
             Text("Ortalama süre: \(Metrics.durationText(avgDuration))").font(.caption).foregroundStyle(.secondary)
         }
@@ -108,10 +108,11 @@ struct HistoryView: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text(s.dayName).font(.headline)
+                if s.isHome { Pill(text: "Ev") }
                 Spacer()
                 Text(Fmt.short(s.startedAt)).font(.subheadline).foregroundStyle(.secondary)
             }
-            Text("\(Fmt.time(s.startedAt))–\(s.endedAt.map(Fmt.time) ?? "") · \(Metrics.durationText(s.duration)) · \(s.completedWorkingSets.count) set · \(WeightFormat.volume(s.totalVolume))")
+            Text("\(Fmt.time(s.startedAt))–\(s.endedAt.map(Fmt.time) ?? "") · \(Metrics.durationText(s.duration)) · \(s.completedWorkingSets.count) set · \(Fmt.volume(s.totalVolume))")
                 .font(.caption).foregroundStyle(.secondary)
             Text(s.sortedExercises.map(\.name).joined(separator: ", "))
                 .font(.caption2).foregroundStyle(.secondary).lineLimit(2)
@@ -130,29 +131,38 @@ struct SessionDetailView: View {
                 LabeledContent("Tarih", value: Fmt.day(session.startedAt))
                 LabeledContent("Saat", value: "\(Fmt.time(session.startedAt)) – \(session.endedAt.map(Fmt.time) ?? "devam ediyor")")
                 LabeledContent("Süre", value: Metrics.durationText(session.duration))
-                if let rest = session.averageRest { LabeledContent("Ort. dinlenme", value: Metrics.durationText(rest)) }
                 LabeledContent("Çalışma seti", value: "\(session.completedWorkingSets.count)")
                 LabeledContent("Toplam tekrar", value: "\(session.totalReps)")
-                LabeledContent("Hacim", value: WeightFormat.volume(session.totalVolume))
+                LabeledContent("Hacim", value: Fmt.volume(session.totalVolume))
                 if !session.programName.isEmpty {
                     LabeledContent("Program", value: "\(session.programName)\(session.programVersion.map { " (v\($0))" } ?? "")")
                 }
             }
+            Section("Plan") { PlanAdherenceView(session: session) }
+            Section("Süre dağılımı") { TimingBreakdownView(timing: session.timing) }
             ForEach(session.sortedExercises) { se in
                 Section {
+                    if se.completedWorkingSets.isEmpty && se.skippedSets > 0 {
+                        Text("Yapılmadı (\(se.skippedSets) set atlandı)").font(.subheadline).foregroundStyle(.secondary)
+                    }
                     ForEach(se.sortedSets.filter(\.isCompleted)) { set in
                         HStack {
                             Text(set.kind == .warmup ? "Isınma" : "Set").foregroundStyle(set.kind == .warmup ? .orange : .secondary)
                                 .frame(width: 60, alignment: .leading)
                             Text(Fmt.setText(set)).monospacedDigit()
                             Spacer()
+                            if let d = set.measuredDuration {
+                                Text(Metrics.durationText(d)).font(.caption2).foregroundStyle(.secondary).monospacedDigit()
+                            }
                             if let r = Fmt.rir(set.rir) { Text(r).font(.caption).foregroundStyle(.secondary) }
                         }
                     }
                 } header: {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(se.name).font(.headline).foregroundStyle(.primary)
-                        Text("Hedef \(se.plannedSets) × \(se.repsText)").font(.caption)
+                        Text("Hedef \(se.targetText)").font(.caption)
+                        if !se.equipmentSnapshot.isEmpty { Text(se.equipmentSnapshot).font(.caption2).foregroundStyle(.secondary) }
+                        if let o = se.replacedExerciseId { Text("Yerine: \(o)").font(.caption2).foregroundStyle(.secondary) }
                     }
                     .textCase(nil)
                 }

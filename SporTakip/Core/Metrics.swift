@@ -31,8 +31,10 @@ public enum Metrics {
         return weight * (1 + Double(reps) / 30)
     }
 
-    public static func volume(_ sets: [PerformedSet]) -> Double {
-        sets.filter(\.isCountedWorkingSet).reduce(0) { $0 + ($1.weight ?? 0) * Double($1.reps ?? 0) }
+    /// Kaldırılan ağırlık hacmi (ağırlık × tekrar). `loadMultiplier` dambıl başına girilen
+    /// ağırlıklar için 2'dir (iki dambıl).
+    public static func volume(_ sets: [PerformedSet], loadMultiplier: Double = 1) -> Double {
+        sets.filter(\.isCountedWorkingSet).reduce(0) { $0 + ($1.weight ?? 0) * Double($1.reps ?? 0) } * loadMultiplier
     }
 
     /// Tamamlanma zamanlarından set arası dinlenme süreleri (saniye). 15 dakikadan uzun aralar

@@ -23,6 +23,17 @@ final class Exercise {
     /// Kullanıcının uygulama içinde elle eklediği hareket
     var isCustom: Bool
     var createdAt: Date
+    // MARK: Ekipman profili (v2 – varsayılanlı alanlar, hafif migrasyon)
+    /// Harekete özel artış adımı (kg). nil → Ayarlar'daki ekipman varsayılanı
+    var incrementOverride: Double? = nil
+    /// Kullanılabilir ağırlıklar (kg, artan). Boş → artış adımı kullanılır
+    var availableWeights: [Double] = []
+    /// Makine koltuk / pim ayarları (ör. "Koltuk 4, sırt 2")
+    var seatSettings: String = ""
+    /// "total" (toplam) veya "per_dumbbell" (dambıl başına)
+    var loadModeRaw: String = LoadMode.total.rawValue
+    /// Form / teknik notları (`notes` ekipman notudur)
+    var formNotes: String = ""
 
     init(exerciseId: String, name: String, muscleGroup: String = "", secondaryMuscles: [String] = [],
          equipment: Equipment = .other, notes: String = "", isCustom: Bool = false, createdAt: Date = .now) {
@@ -40,6 +51,36 @@ final class Exercise {
         get { Equipment(rawValue: equipmentRaw) ?? .other }
         set { equipmentRaw = newValue.rawValue }
     }
+
+    var loadMode: LoadMode {
+        get { LoadMode(rawValue: loadModeRaw) ?? .total }
+        set { loadModeRaw = newValue.rawValue }
+    }
+
+    /// Bu hareket için artış adımı (kg)
+    var increment: Double { incrementOverride ?? AppSettings.increment(for: equipment) }
+
+    var weightOptions: WeightOptions { WeightOptions(available: availableWeights, step: increment) }
+
+    /// Antrenman kaydına kopyalanacak ekipman özeti
+    var equipmentSnapshot: String {
+        var parts: [String] = []
+        if !seatSettings.isEmpty { parts.append("Ayar: \(seatSettings)") }
+        if loadMode == .perDumbbell { parts.append("Dambıl başına") }
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// Dambıl ağırlığının nasıl girildiği
+enum LoadMode: String, CaseIterable, Identifiable {
+    /// Toplam ağırlık
+    case total
+    /// Dambıl başına (hacimde ×2 sayılır)
+    case perDumbbell = "per_dumbbell"
+
+    var id: String { rawValue }
+    var title: String { self == .total ? "Toplam" : "Dambıl başına" }
+    var volumeMultiplier: Double { self == .perDumbbell ? 2 : 1 }
 }
 
 @Model
@@ -58,6 +99,10 @@ final class Program {
     var lastCompletedDayId: String?
     var createdAt: Date
     var updatedAt: Date
+    /// "gym" veya "home" (v2). Ev rutinleri aktif programı ve rotasyonu etkilemez.
+    var category: String = ProgramCategory.gym.rawValue
+    /// Ev rutini türü: core, stretching, mobility (v2)
+    var routineType: String = ""
     @Relationship(deleteRule: .cascade, inverse: \ProgramVersion.program)
     var versions: [ProgramVersion] = []
 
@@ -91,6 +136,8 @@ final class Program {
         guard let id = Rotation.nextDayId(dayIds: days.map(\.dayId), lastCompletedDayId: lastCompletedDayId) else { return nil }
         return days.first { $0.dayId == id }
     }
+
+    var isHomeRoutine: Bool { category == ProgramCategory.home.rawValue }
 
     var daysPerWeekText: String? {
         switch (daysMin, daysMax) {
@@ -169,6 +216,13 @@ final class TemplateExercise {
     var alternatives: [String]
     var notes: String
     var day: WorkoutDay?
+    // v2
+    var trackingRaw: String = TrackingType.reps.rawValue
+    var perSide: Bool = false
+    var durationMin: Int? = nil
+    var durationMax: Int? = nil
+    /// Hedef/başlangıç ağırlığı (kg)
+    var targetWeight: Double? = nil
 
     init(uid: UUID = UUID(), entryId: String, exerciseId: String, name: String, order: Int, sets: Int, warmupSets: Int,
          repsMin: Int, repsMax: Int, restSeconds: Int, targetRIR: Double?, muscleGroup: String, alternatives: [String], notes: String) {
@@ -189,6 +243,12 @@ final class TemplateExercise {
     }
 
     var repsText: String { repsMin == repsMax ? "\(repsMin)" : "\(repsMin)-\(repsMax)" }
+    var tracking: TrackingType { TrackingType(rawValue: trackingRaw) ?? .reps }
+
+    var targetText: String {
+        let core = tracking == .time ? "\(sets) × \(ProgramSchema.durationText(min: durationMin, max: durationMax))" : "\(sets) × \(repsText)"
+        return perSide ? core + " (her taraf)" : core
+    }
 }
 
 @Model
@@ -203,6 +263,8 @@ final class WorkoutSession {
     var startedAt: Date
     var endedAt: Date?
     var notes: String
+    /// "gym" / "home" (v2)
+    var category: String = ProgramCategory.gym.rawValue
     @Relationship(deleteRule: .cascade, inverse: \SessionExercise.session)
     var exercises: [SessionExercise] = []
 
@@ -228,13 +290,24 @@ final class WorkoutSession {
     var totalVolume: Double { exercises.reduce(0) { $0 + $1.volume } }
     var totalReps: Int { completedWorkingSets.compactMap(\.reps).reduce(0, +) }
 
-    var restIntervals: [TimeInterval] {
-        Metrics.restIntervals(completionTimes: exercises.flatMap(\.sets).filter(\.isCompleted).compactMap(\.completedAt))
+    var isHome: Bool { category == ProgramCategory.home.rawValue }
+
+    /// Süre dağılımı. Yalnızca set başlatıldığında ölçülen süreler dinlenme/set süresi sayılır.
+    var timing: TimingBreakdown {
+        let sets: [TimedSet] = exercises.flatMap { e in
+            e.sets.filter(\.isCompleted).compactMap { s in
+                s.completedAt.map { TimedSet(exerciseKey: e.uid.uuidString, startedAt: s.startedAt, completedAt: $0) }
+            }
+        }
+        return SessionTiming.breakdown(sets: sets, sessionStart: startedAt, sessionEnd: endedAt ?? .now)
     }
 
-    var averageRest: TimeInterval? {
-        let r = restIntervals
-        return r.isEmpty ? nil : r.reduce(0, +) / Double(r.count)
+    /// Ölçülen ortalama dinlenme (yalnızca set başlatma ile ölçülenler)
+    var averageRest: TimeInterval? { timing.averageRest }
+
+    /// Plan uyumu: planlanan / tamamlanan çalışma setleri
+    var planAdherence: PlanAdherence {
+        PlanAdherence.combine(exercises.map { (planned: $0.plannedSetsForAdherence, completed: $0.completedWorkingSets.count) })
     }
 }
 
@@ -258,6 +331,17 @@ final class SessionExercise {
     var replacedExerciseId: String?
     var notes: String
     var session: WorkoutSession?
+    // v2
+    var trackingRaw: String = TrackingType.reps.rawValue
+    var perSide: Bool = false
+    var durationMin: Int? = nil
+    var durationMax: Int? = nil
+    /// Programdaki hedef ağırlık (kg)
+    var targetWeight: Double? = nil
+    /// Antrenman anındaki yükleme modu (dambıl başına / toplam)
+    var loadModeRaw: String = LoadMode.total.rawValue
+    /// Antrenman anındaki ekipman ayarı özeti (koltuk vb.)
+    var equipmentSnapshot: String = ""
     @Relationship(deleteRule: .cascade, inverse: \SetEntry.exercise)
     var sets: [SetEntry] = []
 
@@ -287,10 +371,37 @@ final class SessionExercise {
     }
 
     var sortedSets: [SetEntry] { sets.sorted { $0.order < $1.order } }
-    var completedWorkingSets: [SetEntry] { sets.filter { $0.isCompleted && $0.kind == .working && ($0.reps ?? 0) > 0 } }
+    var completedWorkingSets: [SetEntry] { sets.filter { $0.isCompleted && $0.kind == .working && $0.performed.isCountedWorkingSet } }
     var performedSets: [PerformedSet] { sortedSets.map(\.performed) }
-    var volume: Double { equipment.countsTowardVolume ? Metrics.volume(performedSets) : 0 }
+    var tracking: TrackingType {
+        get { TrackingType(rawValue: trackingRaw) ?? .reps }
+        set { trackingRaw = newValue.rawValue }
+    }
+    var loadMode: LoadMode { LoadMode(rawValue: loadModeRaw) ?? .total }
+    var volume: Double {
+        guard equipment.countsTowardVolume, tracking == .reps else { return 0 }
+        if perSide {
+            // Tek taraflı hareket: her iki tarafın tekrarları toplanır
+            return completedWorkingSets.reduce(0) { total, s in
+                let reps = (s.repsLeft ?? 0) + (s.repsRight ?? 0)
+                return total + (s.weight ?? 0) * Double(reps > 0 ? reps : (s.reps ?? 0) * 2)
+            } * loadMode.volumeMultiplier
+        }
+        return Metrics.volume(performedSets, loadMultiplier: loadMode.volumeMultiplier)
+    }
+    /// Plan karşılaştırmasında kullanılan planlı set sayısı. Programdan gelmeyen (sonradan
+    /// eklenen) hareketler plana dahil edilmez.
+    var plannedSetsForAdherence: Int { templateEntryId == nil ? 0 : plannedSets }
+    var skippedSets: Int { max(0, plannedSetsForAdherence - completedWorkingSets.count) }
     var repsText: String { repsMin == repsMax ? "\(repsMin)" : "\(repsMin)-\(repsMax)" }
+    var targetText: String {
+        let core = tracking == .time ? "\(plannedSets) × \(ProgramSchema.durationText(min: durationMin, max: durationMax))" : "\(plannedSets) × \(repsText) tekrar"
+        return perSide ? core + " (her taraf)" : core
+    }
+    var exerciseTarget: ExerciseTarget {
+        ExerciseTarget(plannedSets: plannedSets, repsMin: repsMin, repsMax: repsMax, targetRIR: targetRIR,
+                       tracking: tracking, durationMin: durationMin, durationMax: durationMax)
+    }
     var completedCount: Int { sets.filter { $0.isCompleted && $0.kind == .working }.count }
     var workingCount: Int { sets.filter { $0.kind == .working }.count }
     var nextOrder: Int { (sets.map(\.order).max() ?? -1) + 1 }
@@ -313,6 +424,14 @@ final class SetEntry {
     var isCompleted: Bool
     var completedAt: Date?
     var exercise: SessionExercise?
+    // v2
+    /// Kullanıcı seti başlattığında (isteğe bağlı özellik)
+    var startedAt: Date? = nil
+    /// Süre bazlı setlerde süre (sn)
+    var durationSeconds: Int? = nil
+    /// Taraf bazlı tekrarlar
+    var repsLeft: Int? = nil
+    var repsRight: Int? = nil
 
     init(uid: UUID = UUID(), order: Int, kind: SetKind, weight: Double? = nil, reps: Int? = nil, rir: Double? = nil,
          isCompleted: Bool = false, completedAt: Date? = nil) {
@@ -332,10 +451,17 @@ final class SetEntry {
     }
 
     var performed: PerformedSet {
-        PerformedSet(weight: weight, reps: reps, rir: rir, isWarmup: kind == .warmup, isCompleted: isCompleted)
+        PerformedSet(weight: weight, reps: reps, rir: rir, isWarmup: kind == .warmup, isCompleted: isCompleted,
+                     durationSeconds: durationSeconds)
     }
 
-    var hasData: Bool { weight != nil || reps != nil || rir != nil }
+    var hasData: Bool { weight != nil || reps != nil || rir != nil || durationSeconds != nil || repsLeft != nil || repsRight != nil }
+
+    /// Ölçülen set süresi (yalnızca set başlatıldıysa)
+    var measuredDuration: TimeInterval? {
+        guard let s = startedAt, let c = completedAt, c >= s else { return nil }
+        return c.timeIntervalSince(s)
+    }
 }
 
 @Model

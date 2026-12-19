@@ -2,6 +2,25 @@ import Foundation
 import SwiftData
 import SwiftUI
 
+/// Set tamamlama sonucu. Eksik veri varsa set tamamlanmaz; değer asla kullanıcı yerine uydurulmaz.
+enum SetCompletionResult: Equatable {
+    case completed
+    case needsReps
+    case needsBothSides
+    case needsWeight
+    case needsDuration
+
+    var message: String {
+        switch self {
+        case .completed: return ""
+        case .needsReps: return "Önce tekrar sayısını gir."
+        case .needsBothSides: return "Önce sol ve sağ tekrarları gir."
+        case .needsWeight: return "Önce ağırlığı gir."
+        case .needsDuration: return "Önce süreyi gir ya da seti başlat."
+        }
+    }
+}
+
 /// Antrenman oturumu işlemleri (başlatma, set ekleme, değiştirme, bitirme).
 struct WorkoutService {
     let context: ModelContext
@@ -13,6 +32,7 @@ struct WorkoutService {
         let session = WorkoutSession(programUID: program?.uid, programId: program?.programId,
                                      programName: program?.name ?? "", programVersion: day.version?.versionNumber,
                                      dayId: day.dayId, dayName: day.name)
+        session.category = program?.category ?? ProgramCategory.gym.rawValue
         context.insert(session)
         for (i, te) in day.sortedExercises.enumerated() {
             let ex = HistoryService.exercise(te.exerciseId, context)
@@ -23,10 +43,16 @@ struct WorkoutService {
                                      restSeconds: te.restSeconds, targetRIR: te.targetRIR, templateEntryId: te.entryId,
                                      alternatives: te.alternatives, notes: te.notes)
             context.insert(se)
+            se.trackingRaw = te.trackingRaw
+            se.perSide = te.perSide
+            se.durationMin = te.durationMin
+            se.durationMax = te.durationMax
+            se.targetWeight = te.targetWeight
+            applyProfile(of: ex, to: se)
             se.session = session
             createPlannedSets(for: se, warmups: te.warmupSets, working: te.sets)
         }
-        try? context.save()
+        Persistence.save(context)
         return session
     }
 
@@ -34,16 +60,21 @@ struct WorkoutService {
         let session = WorkoutSession(programUID: nil, programId: nil, programName: "", programVersion: nil,
                                      dayId: nil, dayName: "Serbest antrenman")
         context.insert(session)
-        try? context.save()
+        Persistence.save(context)
         return session
     }
 
-    /// Planlanan setleri oluşturur. Çalışma setlerinin ağırlığı, hareketin son kullanılan
-    /// ağırlığıyla önceden doldurulur (ağırlık artışı otomatik uygulanmaz).
+    /// Hareketin ekipman profilini (yükleme modu, koltuk ayarı) antrenman kaydına kopyalar.
+    private func applyProfile(of ex: Exercise?, to se: SessionExercise) {
+        se.loadModeRaw = ex?.loadModeRaw ?? LoadMode.total.rawValue
+        se.equipmentSnapshot = ex?.equipmentSnapshot ?? ""
+    }
+
+    /// Planlanan setleri oluşturur. Çalışma setlerinin ağırlığı hareketin son kullanılan
+    /// ağırlığıyla (geçmiş yoksa programdaki hedef ağırlıkla) önceden doldurulur. Tekrar/süre
+    /// alanları boş kalır; ağırlık artışı otomatik uygulanmaz.
     private func createPlannedSets(for se: SessionExercise, warmups: Int, working: Int) {
-        let previous = HistoryService.lastPerformance(of: se.exerciseId, context, excluding: se.session?.uid)
-        let prevWorking = previous?.sortedSets.filter { $0.kind == .working && $0.isCompleted } ?? []
-        let lastWeight = prevWorking.compactMap(\.weight).last
+        let weights = startWeights(for: se, count: max(1, working))
         var order = 0
         for _ in 0..<max(0, warmups) {
             let s = SetEntry(order: order, kind: .warmup)
@@ -51,11 +82,19 @@ struct WorkoutService {
             order += 1
         }
         for i in 0..<max(1, working) {
-            let w = i < prevWorking.count ? (prevWorking[i].weight ?? lastWeight) : lastWeight
-            let s = SetEntry(order: order, kind: .working, weight: w)
+            let s = SetEntry(order: order, kind: .working, weight: weights[i])
             context.insert(s); s.exercise = se
             order += 1
         }
+    }
+
+    /// Her çalışma seti için başlangıç ağırlığı: önceki antrenmanın aynı sıradaki seti,
+    /// yoksa son kullanılan ağırlık, hiç geçmiş yoksa programdaki hedef ağırlık.
+    private func startWeights(for se: SessionExercise, count: Int) -> [Double?] {
+        let previous = HistoryService.lastPerformance(of: se.exerciseId, context, excluding: se.session?.uid)
+        let prevWorking = previous?.sortedSets.filter { $0.kind == .working && $0.isCompleted } ?? []
+        let lastWeight = prevWorking.isEmpty ? se.targetWeight : prevWorking.compactMap(\.weight).last
+        return (0..<count).map { i in i < prevWorking.count ? (prevWorking[i].weight ?? lastWeight) : lastWeight }
     }
 
     // MARK: Setler
@@ -77,7 +116,7 @@ struct WorkoutService {
             set.order = se.nextOrder
             set.exercise = se
         }
-        try? context.save()
+        Persistence.save(context)
         return set
     }
 
@@ -85,7 +124,7 @@ struct WorkoutService {
         let se = set.exercise
         context.delete(set)
         if let se { for (i, s) in se.sortedSets.filter({ $0.uid != set.uid }).enumerated() { s.order = i } }
-        try? context.save()
+        Persistence.save(context)
     }
 
     func toggleKind(_ set: SetEntry) {
@@ -97,33 +136,64 @@ struct WorkoutService {
             return a.order < b.order
         }
         for (i, s) in ordered.enumerated() { s.order = i }
-        try? context.save()
+        Persistence.save(context)
     }
 
-    /// Seti tamamlandı olarak işaretler. Boş alanlar önceki değerle (veya hedefle) doldurulur.
-    /// - Returns: Set tamamlandıysa true
+    /// Seti başlatır (isteğe bağlı özellik). Gerçek set süresi ve dinlenme bu andan ölçülür.
+    func startSet(_ set: SetEntry, at date: Date = .now) {
+        guard !set.isCompleted else { return }
+        set.startedAt = date
+        Persistence.save(context, "Set başlangıcı")
+    }
+
+    func cancelStart(_ set: SetEntry) {
+        set.startedAt = nil
+        Persistence.save(context, "Set başlangıcı")
+    }
+
+    /// Seti tamamlar. Kullanıcının girmediği tekrar/ağırlık değerleri DOLDURULMAZ: eksik varsa
+    /// set tamamlanmaz ve neyin eksik olduğu döner. Süre bazlı sette, set başlatıldıysa ve süre
+    /// girilmediyse ölçülen süre yazılır (bu gerçek bir ölçümdür).
     @discardableResult
-    func complete(_ set: SetEntry, previous: SetEntry?) -> Bool {
-        guard let se = set.exercise else { return false }
-        if set.weight == nil { set.weight = previous?.weight ?? se.sortedSets.last(where: { $0.weight != nil && $0.uid != set.uid })?.weight }
-        if set.reps == nil { set.reps = previous?.reps ?? (set.kind == .warmup ? nil : se.repsMin) }
-        guard (set.reps ?? 0) > 0 else { return false }
+    func complete(_ set: SetEntry, at date: Date = .now) -> SetCompletionResult {
+        guard let se = set.exercise else { return .needsReps }
+        switch se.tracking {
+        case .time:
+            if (set.durationSeconds ?? 0) <= 0, let start = set.startedAt {
+                let elapsed = Int(date.timeIntervalSince(start).rounded())
+                if elapsed > 0 { set.durationSeconds = elapsed }
+            }
+            guard (set.durationSeconds ?? 0) > 0 else { return .needsDuration }
+        case .reps:
+            if se.perSide {
+                guard let l = set.repsLeft, let r = set.repsRight, l > 0, r > 0 else { return .needsBothSides }
+                // İlerleme hesabında zayıf taraf esas alınır
+                set.reps = min(l, r)
+            } else {
+                guard (set.reps ?? 0) > 0 else { return .needsReps }
+            }
+            if Self.requiresWeight(se.equipment) && set.kind == .working && set.weight == nil { return .needsWeight }
+        }
         set.isCompleted = true
-        set.completedAt = .now
-        try? context.save()
-        return true
+        set.completedAt = date
+        Persistence.save(context, "Set")
+        return .completed
+    }
+
+    static func requiresWeight(_ eq: Equipment) -> Bool {
+        eq.countsTowardVolume && eq != .other
     }
 
     func uncomplete(_ set: SetEntry) {
         set.isCompleted = false
         set.completedAt = nil
-        try? context.save()
+        Persistence.save(context)
     }
 
     /// Önerilen ağırlığı henüz tamamlanmamış çalışma setlerine uygular (kullanıcı onayıyla).
     func applyWeight(_ weight: Double, to se: SessionExercise) {
         for s in se.sets where s.kind == .working && !s.isCompleted { s.weight = weight }
-        try? context.save()
+        Persistence.save(context)
     }
 
     // MARK: Hareketler
@@ -134,40 +204,73 @@ struct WorkoutService {
                                  equipment: ex.equipment, plannedSets: 3, repsMin: 8, repsMax: 12, restSeconds: 90,
                                  targetRIR: nil, templateEntryId: nil, alternatives: [])
         context.insert(se)
+        applyProfile(of: ex, to: se)
         se.session = session
         createPlannedSets(for: se, warmups: 0, working: 3)
-        try? context.save()
+        Persistence.save(context)
     }
 
-    /// Hareketi alternatifiyle değiştirir. Tamamlanmış setler korunur, kalan setlerin
-    /// ağırlığı yeni hareketin geçmişine göre yenilenir. Geçmiş yeni exercise_id altında tutulur.
-    func replace(_ se: SessionExercise, with ex: Exercise) {
-        guard ex.exerciseId != se.exerciseId else { return }
-        let original = se.replacedExerciseId ?? se.exerciseId
+    /// Hareketi alternatifiyle değiştirir.
+    /// - Tamamlanmış set yoksa kayıt yerinde değiştirilir.
+    /// - Tamamlanmış set varsa kayıt bölünür: tamamlanan setler eski exercise_id altında (eski
+    ///   hareketin geçmişinde) kalır, kalan setler yeni exercise_id ile hemen sonraki yeni kayda
+    ///   geçer. Planlanan set sayısı ikisine paylaştırılır.
+    /// - Returns: Alternatif hareketin kaydı
+    @discardableResult
+    func replace(_ se: SessionExercise, with ex: Exercise) -> SessionExercise {
+        guard ex.exerciseId != se.exerciseId else { return se }
         var alts = se.alternatives
         if !alts.contains(se.exerciseId) { alts.insert(se.exerciseId, at: 0) }
         alts.removeAll { $0 == ex.exerciseId }
-        se.alternatives = alts
-        se.replacedExerciseId = (original == ex.exerciseId) ? nil : original
-        se.exerciseId = ex.exerciseId
-        se.name = ex.name
-        se.equipment = ex.equipment
-        if !ex.muscleGroup.isEmpty { se.muscleGroup = ex.muscleGroup }
-        let prev = HistoryService.lastPerformance(of: ex.exerciseId, context, excluding: se.session?.uid)
-        let prevWorking = prev?.sortedSets.filter { $0.kind == .working && $0.isCompleted } ?? []
-        let lastWeight = prevWorking.compactMap(\.weight).last
-        var workingIndex = 0
-        for s in se.sortedSets where !s.isCompleted {
-            if s.kind == .working {
-                s.weight = workingIndex < prevWorking.count ? (prevWorking[workingIndex].weight ?? lastWeight) : lastWeight
-                workingIndex += 1
-            } else {
-                s.weight = nil
+        let original = se.replacedExerciseId ?? se.exerciseId
+
+        let completed = se.sets.filter(\.isCompleted)
+        guard !completed.isEmpty, let session = se.session else {
+            // Yerinde değiştir (henüz set yapılmadı)
+            se.alternatives = alts
+            se.replacedExerciseId = (original == ex.exerciseId) ? nil : original
+            se.exerciseId = ex.exerciseId
+            se.name = ex.name
+            se.equipment = ex.equipment
+            se.targetWeight = nil
+            if !ex.muscleGroup.isEmpty { se.muscleGroup = ex.muscleGroup }
+            applyProfile(of: ex, to: se)
+            let working = se.sortedSets.filter { $0.kind == .working }
+            let weights = startWeights(for: se, count: max(1, working.count))
+            for (i, s) in working.enumerated() { s.weight = weights[min(i, weights.count - 1)] }
+            for s in se.sets {
+                if s.kind == .warmup { s.weight = nil }
+                s.reps = nil; s.rir = nil; s.durationSeconds = nil
+                s.repsLeft = nil; s.repsRight = nil; s.startedAt = nil
             }
-            s.reps = nil
-            s.rir = nil
+            Persistence.save(context, "Hareket değişikliği")
+            return se
         }
-        try? context.save()
+
+        // Böl: tamamlanan setler eski harekette kalır, tamamlanmayanlar silinir
+        let completedWorking = completed.filter { $0.kind == .working }.count
+        let pendingWorking = se.sets.filter { !$0.isCompleted && $0.kind == .working }.count
+        let remainingPlanned = max(0, se.plannedSets - completedWorking)
+        for s in se.sets where !s.isCompleted { context.delete(s) }
+        se.plannedSets = min(se.plannedSets, completedWorking)
+
+        for other in session.exercises where other.uid != se.uid && other.order > se.order { other.order += 1 }
+        let newSE = SessionExercise(order: se.order + 1, exerciseId: ex.exerciseId, name: ex.name,
+                                    muscleGroup: ex.muscleGroup.isEmpty ? se.muscleGroup : ex.muscleGroup,
+                                    equipment: ex.equipment, plannedSets: remainingPlanned, repsMin: se.repsMin,
+                                    repsMax: se.repsMax, restSeconds: se.restSeconds, targetRIR: se.targetRIR,
+                                    templateEntryId: se.templateEntryId, alternatives: alts,
+                                    replacedExerciseId: original, notes: se.notes)
+        context.insert(newSE)
+        newSE.trackingRaw = se.trackingRaw
+        newSE.perSide = se.perSide
+        newSE.durationMin = se.durationMin
+        newSE.durationMax = se.durationMax
+        applyProfile(of: ex, to: newSE)
+        newSE.session = session
+        createPlannedSets(for: newSE, warmups: 0, working: max(1, pendingWorking))
+        Persistence.save(context, "Hareket değişikliği")
+        return newSE
     }
 
     func delete(_ se: SessionExercise) {
@@ -176,14 +279,14 @@ struct WorkoutService {
         if let session {
             for (i, e) in session.sortedExercises.filter({ $0.uid != se.uid }).enumerated() { e.order = i }
         }
-        try? context.save()
+        Persistence.save(context)
     }
 
     func reorder(_ session: WorkoutSession, from source: IndexSet, to destination: Int) {
         var list = session.sortedExercises
         list.move(fromOffsets: source, toOffset: destination)
         for (i, e) in list.enumerated() { e.order = i }
-        try? context.save()
+        Persistence.save(context)
     }
 
     func move(_ se: SessionExercise, by delta: Int) {
@@ -194,20 +297,30 @@ struct WorkoutService {
         guard j >= 0, j < list.count else { return }
         list.swapAt(i, j)
         for (k, e) in list.enumerated() { e.order = k }
-        try? context.save()
+        Persistence.save(context)
     }
 
     // MARK: Bitirme
 
-    /// Antrenmanı bitirir: boş ve tamamlanmamış setler silinir, rotasyon ilerler.
-    func finish(_ session: WorkoutSession) {
+    /// Set kullanıcı tarafından hiç doldurulmadı mı (yalnızca önceden doldurulmuş ağırlık olabilir)
+    static func isUntouched(_ s: SetEntry) -> Bool {
+        !s.isCompleted && s.reps == nil && s.rir == nil && s.durationSeconds == nil && s.repsLeft == nil && s.repsRight == nil
+    }
+
+    /// Antrenmanı bitirir: kullanıcının dokunmadığı tamamlanmamış setler silinir (plan
+    /// karşılaştırmasında "atlanan set" olarak görünürler). Programdan gelmeyen ve hiç
+    /// yapılmayan hareketler kaldırılır. Rotasyon yalnızca antrenmanın kendi programında ilerler;
+    /// ev rutinleri ana programı etkilemez.
+    func finish(_ session: WorkoutSession, at date: Date = .now) {
         for se in session.exercises {
-            for s in se.sets where !s.isCompleted && !s.hasData { context.delete(s) }
+            let untouched = se.sets.allSatisfy(Self.isUntouched)
+            if untouched && se.plannedSetsForAdherence == 0 {
+                context.delete(se)
+                continue
+            }
+            for s in se.sets where Self.isUntouched(s) { context.delete(s) }
         }
-        for se in session.exercises where se.sets.allSatisfy({ !$0.isCompleted }) && se.sets.filter({ $0.hasData }).isEmpty {
-            context.delete(se)
-        }
-        session.endedAt = .now
+        session.endedAt = date
         if let uid = session.programUID, let dayId = session.dayId {
             let d = FetchDescriptor<Program>()
             if let program = (try? context.fetch(d))?.first(where: { $0.uid == uid }) {
@@ -215,12 +328,12 @@ struct WorkoutService {
                 program.updatedAt = .now
             }
         }
-        try? context.save()
+        Persistence.save(context, "Antrenman")
     }
 
     func discard(_ session: WorkoutSession) {
         context.delete(session)
-        try? context.save()
+        Persistence.save(context)
     }
 
     // MARK: Özel hareket
@@ -232,7 +345,7 @@ struct WorkoutService {
         while HistoryService.exercise(id, context) != nil { id = "\(base)_\(n)"; n += 1 }
         let ex = Exercise(exerciseId: id, name: name, muscleGroup: muscleGroup, equipment: equipment, isCustom: true)
         context.insert(ex)
-        try? context.save()
+        Persistence.save(context)
         return ex
     }
 

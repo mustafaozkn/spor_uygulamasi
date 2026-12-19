@@ -16,6 +16,7 @@ enum StatsPeriod: String, CaseIterable, Identifiable {
 
 struct ProgressScreen: View {
     @Query(sort: \WorkoutSession.startedAt, order: .reverse) private var sessions: [WorkoutSession]
+    @Query private var exercises: [Exercise]
     @State private var period: StatsPeriod = .week
     @State private var muscleWeekOffset = 0
 
@@ -69,8 +70,13 @@ struct ProgressScreen: View {
         let reps = list.reduce(0) { $0 + $1.totalReps }
         let volume = list.reduce(0) { $0 + $1.totalVolume }
         let avgDuration = list.isEmpty ? nil : list.reduce(0) { $0 + $1.duration } / Double(list.count)
-        let rests = list.flatMap(\.restIntervals)
-        let avgRest = rests.isEmpty ? nil : rests.reduce(0, +) / Double(rests.count)
+        // Yalnızca set başlatma ile ölçülen dinlenmeler (tahmini aralıklar dahil edilmez)
+        let timings = list.map(\.timing)
+        let restCount = timings.reduce(0) { $0 + $1.restCount }
+        let avgRest = restCount > 0 ? timings.reduce(0) { $0 + $1.rest } / Double(restCount) : nil
+        let adherence = PlanAdherence.combine(list.flatMap { s in
+            s.exercises.map { (planned: $0.plannedSetsForAdherence, completed: $0.completedWorkingSets.count) }
+        })
         return Card {
             Picker("Dönem", selection: $period) {
                 ForEach(StatsPeriod.allCases) { Text($0.title).tag($0) }
@@ -82,40 +88,58 @@ struct ProgressScreen: View {
                 StatTile(title: "Tekrar", value: "\(reps)")
             }
             HStack(spacing: 10) {
-                StatTile(title: "Hacim", value: WeightFormat.volume(volume))
+                StatTile(title: "Hacim", value: Fmt.volume(volume))
                 StatTile(title: "Ort. süre", value: avgDuration.map(Metrics.durationText) ?? "–")
-                StatTile(title: "Ort. dinlenme", value: avgRest.map(Metrics.durationText) ?? "–")
+                StatTile(title: "Ölçülen dinlenme", value: avgRest.map(Metrics.durationText) ?? "–")
+            }
+            if adherence.planned > 0 {
+                HStack(spacing: 10) {
+                    StatTile(title: "Planlanan set", value: "\(adherence.planned)")
+                    StatTile(title: "Tamamlanan", value: "\(adherence.completedTowardPlan)")
+                    StatTile(title: "Atlanan", value: "\(adherence.skipped)")
+                }
+            }
+            if avgRest == nil && !list.isEmpty {
+                Text("Dinlenme yalnızca \"Set başlangıcını kaydet\" açıkken ölçülür; ölçülmeyen süreler gösterilmez.")
+                    .font(.caption2).foregroundStyle(.secondary)
             }
         }
     }
 
     // MARK: Kas grubu bazlı haftalık set
 
-    private struct MuscleSets: Identifiable {
-        var id: String { muscle }
+    private struct MuscleBar: Identifiable {
+        var id: String { muscle + kind }
         var muscle: String
-        var sets: Int
+        var kind: String
+        var value: Double
     }
 
     private var muscleWeekStart: Date {
         CalendarHelper.calendar.date(byAdding: .weekOfYear, value: muscleWeekOffset, to: CalendarHelper.startOfWeek(.now)) ?? .now
     }
 
-    private var muscleData: [MuscleSets] {
+    /// Doğrudan (birincil kas) ve dolaylı (ikincil kas, set × 0,5) setler ayrı hesaplanır
+    private var muscleData: [MuscleSetSummary] {
         let start = muscleWeekStart
         let end = CalendarHelper.calendar.date(byAdding: .day, value: 7, to: start) ?? start
-        var counts: [String: Int] = [:]
+        let secondary = Dictionary(exercises.map { ($0.exerciseId, $0.secondaryMuscles) }, uniquingKeysWith: { a, _ in a })
+        var inputs: [MuscleSetInput] = []
         for s in finished where s.startedAt >= start && s.startedAt < end {
             for e in s.exercises {
                 let n = e.completedWorkingSets.count
-                if n > 0 { counts[MuscleNames.display(e.muscleGroup), default: 0] += n }
+                if n > 0 { inputs.append(MuscleSetInput(primary: e.muscleGroup, secondary: secondary[e.exerciseId] ?? [], sets: n)) }
             }
         }
-        return counts.map { MuscleSets(muscle: $0.key, sets: $0.value) }.sorted { $0.sets > $1.sets }
+        return MuscleStats.summarize(inputs, normalize: MuscleNames.display)
     }
 
     private var muscleCard: some View {
         let data = muscleData
+        let bars = data.flatMap { m in
+            [MuscleBar(muscle: m.muscle, kind: "Doğrudan", value: Double(m.direct)),
+             MuscleBar(muscle: m.muscle, kind: "Dolaylı", value: m.indirect)]
+        }
         return Card {
             HStack {
                 Text("Kas grubu başına set").font(.headline)
@@ -131,14 +155,13 @@ struct ProgressScreen: View {
                 Text("Bu hafta tamamlanan çalışma seti yok.").font(.subheadline).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 60)
             } else {
-                Chart(data) { item in
-                    BarMark(x: .value("Set", item.sets), y: .value("Kas grubu", item.muscle), height: .fixed(16))
-                        .foregroundStyle(Color.accentColor)
+                Chart(bars) { item in
+                    BarMark(x: .value("Set", item.value), y: .value("Kas grubu", item.muscle), height: .fixed(16))
+                        .foregroundStyle(by: .value("Tür", item.kind))
                         .cornerRadius(4)
-                        .annotation(position: .trailing, alignment: .leading) {
-                            Text("\(item.sets)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                        }
                 }
+                .chartForegroundStyleScale(["Doğrudan": Color.accentColor, "Dolaylı": Color.accentColor.opacity(0.35)])
+                .chartLegend(position: .top, alignment: .leading)
                 .chartXAxis {
                     AxisMarks { _ in
                         AxisGridLine().foregroundStyle(Color.secondary.opacity(0.2))
@@ -146,8 +169,18 @@ struct ProgressScreen: View {
                     }
                 }
                 .chartYAxis { AxisMarks { _ in AxisValueLabel() } }
-                .frame(height: CGFloat(data.count) * 30 + 20)
-                Text("Yalnızca tamamlanan çalışma setleri, birincil kas grubuna göre sayılır.")
+                .frame(height: CGFloat(data.count) * 30 + 44)
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(data) { m in
+                        HStack {
+                            Text(m.muscle).font(.caption)
+                            Spacer()
+                            Text("\(m.direct) doğrudan" + (m.indirect > 0 ? " · \(WeightFormat.string(m.indirect)) dolaylı" : ""))
+                                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                Text("Doğrudan: hareketin birincil kası. Dolaylı: ikincil kaslar, set başına 0,5 sayılır (secondary_muscles). Yalnızca tamamlanan çalışma setleri.")
                     .font(.caption2).foregroundStyle(.secondary)
             }
         }

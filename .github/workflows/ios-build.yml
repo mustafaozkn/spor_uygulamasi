@@ -5,11 +5,17 @@ on:
   pull_request:
   workflow_dispatch:
 
+env:
+  # Migrasyon testinde kullanılan, şema v1 ile yayımlanmış son sürüm
+  OLD_SCHEMA_COMMIT: b04bf69
+
 jobs:
   build:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Xcode version
         run: xcodebuild -version
       - name: Core tests
@@ -21,21 +27,56 @@ jobs:
             -configuration Debug CODE_SIGNING_ALLOWED=NO SYMROOT="$PWD/build" build > build.log 2>&1 || true
           grep -E "error:|warning:" build.log | grep -v "appintentsmetadataprocessor" | sort -u | head -100 || true
           grep -q "BUILD SUCCEEDED" build.log
-      - name: Smoke test in Simulator
+          test -d build/Debug-iphonesimulator/SporTakip.app/PlugIns/RestTimerWidgetExtension.appex \
+            || { echo "::error title=Widget::Live Activity uzantısı uygulamaya gömülmedi"; exit 1; }
+      - name: Build old version (schema v1) for migration test
+        run: |
+          set -o pipefail
+          git worktree add "$RUNNER_TEMP/old" "$OLD_SCHEMA_COMMIT"
+          cd "$RUNNER_TEMP/old"
+          xcodebuild -project SporTakip.xcodeproj -target SporTakip -sdk iphonesimulator \
+            -configuration Debug CODE_SIGNING_ALLOWED=NO SYMROOT="$RUNNER_TEMP/old/build" build > "$RUNNER_TEMP/old_build.log" 2>&1 || true
+          grep -q "BUILD SUCCEEDED" "$RUNNER_TEMP/old_build.log"
+      - name: Simulator tests (old data → upgrade → migration check → integration tests)
         run: |
           set -euo pipefail
+          BUNDLE=com.mustafaozkn.SporTakip
           UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k,v in d.items() if 'iOS' in k for x in v if x['name'].startswith('iPhone')))")
           echo "Simulator: $UDID"
           xcrun simctl boot "$UDID" || true
           xcrun simctl bootstatus "$UDID" -b
+
+          # Uygulamayı verilen argümanla açar, sonuç dosyasını bekler ve içeriğini yazar
+          run_and_wait() {
+            local arg="$1" file="$2" result=""
+            local data
+            data=$(xcrun simctl get_app_container "$UDID" "$BUNDLE" data)
+            rm -f "$data/Documents/$file"
+            xcrun simctl launch "$UDID" "$BUNDLE" "$arg" > /dev/null
+            for i in $(seq 1 90); do
+              if [ -f "$data/Documents/$file" ]; then sleep 1; result=$(cat "$data/Documents/$file"); break; fi
+              sleep 2
+            done
+            xcrun simctl terminate "$UDID" "$BUNDLE" || true
+            echo "$result"
+          }
+
+          echo "== 1) Eski sürüm (şema v1) kuruluyor ve gerçek veri oluşturuluyor"
+          xcrun simctl install "$UDID" "$RUNNER_TEMP/old/build/Debug-iphonesimulator/SporTakip.app"
+          OLD=$(run_and_wait -SporTakipSmokeTest smoke_result.txt)
+          echo "$OLD"
+          if [ "$(echo "$OLD" | head -1)" != "OK" ]; then echo "::error title=Old version smoke::$(echo "$OLD" | tr '\n' '|')"; exit 1; fi
+
+          echo "== 2) Yeni sürüm aynı verinin üzerine kuruluyor (migrasyon)"
           xcrun simctl install "$UDID" build/Debug-iphonesimulator/SporTakip.app
-          xcrun simctl launch "$UDID" com.mustafaozkn.SporTakip -SporTakipSmokeTest
-          RESULT=""
-          for i in $(seq 1 60); do
-            DATA=$(xcrun simctl get_app_container "$UDID" com.mustafaozkn.SporTakip data)
-            if [ -f "$DATA/Documents/smoke_result.txt" ]; then RESULT=$(cat "$DATA/Documents/smoke_result.txt"); break; fi
-            sleep 2
-          done
+          MIG=$(run_and_wait -SporTakipMigrationCheck migration_result.txt)
+          echo "$MIG"
+          if [ "$(echo "$MIG" | head -1)" != "OK" ]; then echo "::error title=Migration check::$(echo "$MIG" | tr '\n' '|')"; exit 1; fi
+
+          echo "== 3) Entegrasyon testleri (bellek içi veritabanı)"
+          RESULT=$(run_and_wait -SporTakipSmokeTest smoke_result.txt)
           echo "$RESULT"
+          xcrun simctl launch "$UDID" "$BUNDLE" > /dev/null || true
+          sleep 3
           xcrun simctl io "$UDID" screenshot smoke.png || true
-          if [ "$RESULT" != "OK" ]; then echo "::error title=Smoke test::$(echo "$RESULT" | tr '\n' '|')"; exit 1; fi
+          if [ "$(echo "$RESULT" | head -1)" != "OK" ]; then echo "::error title=Integration tests::$(echo "$RESULT" | tr '\n' '|')"; exit 1; fi

@@ -5,22 +5,32 @@ struct ProgramsView: View {
     @Environment(\.modelContext) private var context
     @Query(sort: \Program.updatedAt, order: .reverse) private var programs: [Program]
     @State private var showImport = false
+    @State private var showRoutineBuilder = false
     @State private var errorMessage: String?
 
     var body: some View {
         NavigationStack {
             List {
-                let active = programs.filter { !$0.isArchived }
+                let gym = programs.filter { !$0.isArchived && !$0.isHomeRoutine }
+                let home = programs.filter { !$0.isArchived && $0.isHomeRoutine }
                 let archived = programs.filter(\.isArchived)
                 if programs.isEmpty {
                     EmptyStateView(systemImage: "list.bullet.rectangle", title: "Program yok",
                                    message: "Sağ üstteki + ile ChatGPT'den aldığın JSON programı içe aktar.")
                         .listRowBackground(Color.clear)
                 }
-                if !active.isEmpty {
-                    Section("Programlar") {
-                        ForEach(active) { p in NavigationLink(value: p) { row(p) } }
+                if !gym.isEmpty {
+                    Section("Spor salonu programları") {
+                        ForEach(gym) { p in NavigationLink(value: p) { row(p) } }
                     }
+                }
+                Section {
+                    ForEach(home) { p in NavigationLink(value: p) { row(p) } }
+                    Button { showRoutineBuilder = true } label: { Label("Ev rutini oluştur", systemImage: "plus") }
+                } header: {
+                    Text("Ev rutinleri")
+                } footer: {
+                    Text("Core, esneme ve hareketlilik rutinleri. Ana programın A-B-C sırasını etkilemez.")
                 }
                 if !archived.isEmpty {
                     Section("Arşiv") {
@@ -38,6 +48,7 @@ struct ProgramsView: View {
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
                         Button { showImport = true } label: { Label("JSON içe aktar", systemImage: "square.and.arrow.down") }
+                        Button { showRoutineBuilder = true } label: { Label("Ev rutini oluştur", systemImage: "house") }
                         Button {
                             do { try SampleProgram.install(context: context) } catch { errorMessage = error.localizedDescription }
                         } label: { Label("Örnek programı yükle", systemImage: "sparkles") }
@@ -48,6 +59,7 @@ struct ProgramsView: View {
                 }
             }
             .sheet(isPresented: $showImport) { ImportProgramView(target: nil) }
+            .sheet(isPresented: $showRoutineBuilder) { RoutineBuilderView() }
             .alert("Hata", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
                 Button("Tamam", role: .cancel) {}
             } message: { Text(errorMessage ?? "") }
@@ -58,7 +70,8 @@ struct ProgramsView: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text(p.name).font(.headline)
-                if p.isActive && !p.isArchived { Pill(text: "Aktif") }
+                if p.isActive && !p.isArchived && !p.isHomeRoutine { Pill(text: "Aktif") }
+                if p.isHomeRoutine { Pill(text: RoutineType(rawValue: p.routineType)?.title ?? "Ev", color: .secondary) }
             }
             Text("v\(p.currentVersion?.declaredVersion ?? 0) · \(p.days.map(\.dayId).joined(separator: "-")) · \(p.versions.count) versiyon")
                 .font(.caption).foregroundStyle(.secondary)
@@ -89,6 +102,13 @@ struct ProgramDetailView: View {
                 }
             }
 
+            if program.isHomeRoutine {
+                Section {
+                    Label("Ev rutini – ana programın rotasyonunu etkilemez.", systemImage: "house")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            if program.days.count > 1 {
             Section {
                 Picker("Sıradaki antrenman", selection: Binding(
                     get: { program.nextDay?.dayId ?? "" },
@@ -99,6 +119,7 @@ struct ProgramDetailView: View {
                 Text("Rotasyon")
             } footer: {
                 Text("Sıralı rotasyon: haftadan bağımsız ilerler. Bir hafta yalnızca A ve B yapıldıysa sıradaki C olur.")
+            }
             }
 
             if let version = program.currentVersion {
@@ -115,7 +136,7 @@ struct ProgramDetailView: View {
             }
 
             Section("İşlemler") {
-                if !program.isActive || program.isArchived {
+                if !program.isHomeRoutine && (!program.isActive || program.isArchived) {
                     Button { ProgramImporter(context: context).setActive(program) } label: {
                         Label("Aktif program yap", systemImage: "star")
                     }
@@ -130,7 +151,7 @@ struct ProgramDetailView: View {
                 Button {
                     program.isArchived.toggle()
                     if program.isArchived { program.isActive = false }
-                    try? context.save()
+                    Persistence.save(context)
                 } label: {
                     Label(program.isArchived ? "Arşivden çıkar" : "Arşivle", systemImage: "archivebox")
                 }
@@ -152,7 +173,7 @@ struct ProgramDetailView: View {
                 dismiss()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                     ctx.delete(toDelete)
-                    try? ctx.save()
+                    Persistence.save(ctx)
                 }
             }
             Button("Vazgeç", role: .cancel) {}
@@ -162,10 +183,11 @@ struct ProgramDetailView: View {
     }
 
     private func templateLine(_ te: TemplateExercise) -> String {
-        var parts = ["\(te.sets) × \(te.repsText)"]
+        var parts = [te.targetText]
         if te.warmupSets > 0 { parts.append("+\(te.warmupSets) ısınma") }
         parts.append("\(te.restSeconds) sn")
         if let r = te.targetRIR { parts.append("RIR \(WeightFormat.string(r))") }
+        if let w = te.targetWeight { parts.append("Hedef \(Fmt.weight(w))") }
         if !te.muscleGroup.isEmpty { parts.append(MuscleNames.display(te.muscleGroup)) }
         return parts.joined(separator: " · ")
     }
@@ -188,7 +210,7 @@ struct VersionHistoryView: View {
                         ForEach(v.sortedDays) { d in
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("\(d.dayId) · \(d.name)").font(.subheadline.weight(.semibold))
-                                Text(d.sortedExercises.map { "\($0.name) \($0.sets)×\($0.repsText)" }.joined(separator: "\n"))
+                                Text(d.sortedExercises.map { "\($0.name) \($0.targetText)" }.joined(separator: "\n"))
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                         }
@@ -215,6 +237,7 @@ struct VersionHistoryView: View {
 struct ExerciseCatalogView: View {
     @Query(sort: \Exercise.name) private var exercises: [Exercise]
     @State private var search = ""
+    @State private var profileTarget: String?
 
     var body: some View {
         List {
@@ -224,12 +247,19 @@ struct ExerciseCatalogView: View {
                         Text(ex.name)
                         Text("\(ex.exerciseId) · \(ex.equipment.displayName) · \(MuscleNames.display(ex.muscleGroup))")
                             .font(.caption).foregroundStyle(.secondary)
+                        if !ex.equipmentSnapshot.isEmpty {
+                            Text(ex.equipmentSnapshot).font(.caption2).foregroundStyle(.secondary)
+                        }
                     }
                 }
+                .swipeActions { Button("Ekipman") { profileTarget = ex.exerciseId }.tint(.accentColor) }
             }
         }
         .searchable(text: $search, prompt: "Hareket ara")
         .navigationTitle("Hareket kataloğu")
+        .sheet(isPresented: Binding(get: { profileTarget != nil }, set: { if !$0 { profileTarget = nil } })) {
+            if let id = profileTarget { ExerciseProfileView(exerciseId: id) }
+        }
     }
 }
 
@@ -254,7 +284,8 @@ struct SchemaHelpView: View {
                 }
             }
             Section("Alanlar") {
-                field("schema_version", "Zorunlu. Şu an \"1.0\".")
+                field("schema_version", "Zorunlu. \"1.1\" (\"1.0\" dosyaları da kabul edilir).")
+                field("category / routine_type", "1.1, isteğe bağlı. \"gym\" (varsayılan) veya \"home\" (ev rutini). routine_type: core, stretching, mobility.")
                 field("program_id", "Zorunlu. Kalıcı program kimliği (küçük harf, rakam, _).")
                 field("program_version", "Zorunlu. Her güncellemede artar.")
                 field("name / description", "Program adı (zorunlu) ve açıklaması.")
@@ -272,6 +303,10 @@ struct SchemaHelpView: View {
                 field("muscle_group / secondary_muscles", "Kas grubu istatistikleri için.")
                 field("equipment", "barbell, dumbbell, machine, cable, smith_machine, kettlebell, bodyweight, band, other")
                 field("alternatives", "Alternatif hareketlerin exercise_id listesi.")
+                field("tracking", "1.1, isteğe bağlı. \"reps\" (varsayılan) veya \"time\" (süre bazlı: plank vb.).")
+                field("duration_seconds_min / _max", "1.1. Süre bazlı hareketlerde hedef süre (sn). Tek değer için duration_seconds.")
+                field("per_side", "1.1. true ise sol ve sağ tekrarları ayrı girilir (tek taraflı hareketler).")
+                field("target_weight", "1.1. Hedef/başlangıç ağırlığı (weight_unit biriminde). Yalnızca geçmiş yoksa ön doldurma için kullanılır.")
             }
         }
         .navigationTitle("JSON şeması")

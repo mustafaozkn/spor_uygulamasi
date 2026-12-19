@@ -230,12 +230,34 @@ enum Fmt {
         return short(d)
     }
 
-    static func weight(_ w: Double?) -> String { w.map(WeightFormat.string) ?? "–" }
+    /// Seçili ağırlık birimi (veritabanı her zaman kg)
+    static var unit: WeightUnit { AppSettings.unit }
+
+    /// kg değerini seçili birimde ve birim simgesiyle gösterir ("32,5 kg" / "71,5 lb")
+    static func weight(_ kg: Double?) -> String { UnitFormat.weight(kg, unit: unit) }
+
+    /// kg değerini seçili birimde, simgesiz gösterir ("32,5")
+    static func num(_ kg: Double) -> String { UnitFormat.number(kg, unit: unit) }
+
+    static func volume(_ kg: Double) -> String { UnitFormat.volume(kg, unit: unit) }
+
+    /// Ağırlık farkı (kg) seçili birimde, işaretli
+    static func signedWeight(_ kgDelta: Double) -> String {
+        signed(UnitFormat.roundForDisplay(unit.fromKg(kgDelta)), suffix: " \(unit.symbol)")
+    }
+
+    static func seconds(_ s: Int) -> String {
+        s >= 60 ? (s % 60 == 0 ? "\(s / 60) dk" : "\(s / 60) dk \(s % 60) sn") : "\(s) sn"
+    }
 
     static func setText(_ s: SetEntry) -> String {
-        let w = s.weight.map(WeightFormat.string) ?? "–"
-        let r = s.reps.map(String.init) ?? "–"
-        return "\(w) × \(r)"
+        let w = s.weight.map(num)
+        if let d = s.durationSeconds, s.exercise?.tracking == .time || s.reps == nil {
+            return w.map { "\($0) × \(seconds(d))" } ?? seconds(d)
+        }
+        let r: String
+        if let l = s.repsLeft, let rr = s.repsRight { r = "\(l)/\(rr)" } else { r = s.reps.map(String.init) ?? "–" }
+        return "\(w ?? "–") × \(r)"
     }
 
     static func rir(_ v: Double?) -> String? {

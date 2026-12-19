@@ -74,6 +74,9 @@ let bf = BackupFile(exportedAt: Date(timeIntervalSince1970: 1000), exercises: []
 let data = try! BackupFile.encoder().encode(bf)
 check((try? BackupFile.decode(data))?.measurements.first?.bodyWeight == 80, "backup roundtrip")
 check((try? BackupFile.decode(Data("{}".utf8))) == nil, "backup reject")
+// v2 testleri (V2Tests.swift)
+runV2Tests()
+
 // Örnek program dosyası geçerli olmalı
 let samplePath = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "SporTakip/Resources/sample_program.json"
 if let sampleText = try? String(contentsOfFile: samplePath, encoding: .utf8) {
