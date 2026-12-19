@@ -57,7 +57,25 @@ struct BackupService {
         let measurements = ((try? context.fetch(FetchDescriptor<BodyMeasurement>())) ?? []).map {
             BackupFile.MeasurementDTO(uid: $0.uid, date: $0.date, bodyWeight: $0.bodyWeight, waist: $0.waist, note: $0.note)
         }
-        let file = BackupFile(exportedAt: .now, exercises: exercises, programs: programs, sessions: sessions, measurements: measurements)
+        // v3: yalnızca kullanıcının girdiği aktivite verileri. Apple Health önbelleği (DailyActivity) yedeğe yazılmaz.
+        let profile = ((try? context.fetch(FetchDescriptor<UserProfile>())) ?? []).first.map { p in
+            BackupFile.ProfileDTO(age: p.age, sex: p.sexRaw, heightCm: p.heightCm, weightKg: p.weightKg, waistCm: p.waistCm,
+                                  activityLevel: p.activityLevelRaw, occupation: p.occupationRaw, goal: p.goalRaw,
+                                  trainingDaysText: p.trainingDaysText, calorieAdjustment: p.calorieAdjustment,
+                                  adjustmentUpdatedAt: p.adjustmentUpdatedAt, healthKitEnabled: p.healthKitEnabled,
+                                  favoriteKinds: p.favoriteKinds.map(\.rawValue))
+        }
+        let steps = ((try? context.fetch(FetchDescriptor<ManualStepEntry>(sortBy: [SortDescriptor(\.date)]))) ?? []).map {
+            BackupFile.ManualStepDTO(uid: $0.uid, date: $0.date, steps: $0.steps, source: $0.sourceRaw, minutes: $0.minutes, note: $0.note)
+        }
+        let activities = ((try? context.fetch(FetchDescriptor<ManualActivity>(sortBy: [SortDescriptor(\.date)]))) ?? []).map {
+            BackupFile.ActivityDTO(uid: $0.uid, date: $0.date, startTime: $0.startTime, minutes: $0.minutes, kind: $0.kindRaw,
+                                   intensity: $0.intensityRaw, kcalOverride: $0.kcalOverride, deviceWorn: $0.deviceWorn,
+                                   isPlanned: $0.isPlanned, note: $0.note, source: $0.sourceRaw, sessionUID: $0.sessionUID,
+                                   estimatedKcal: $0.estimatedKcal, estimateNote: $0.estimateNote)
+        }
+        let file = BackupFile(exportedAt: .now, exercises: exercises, programs: programs, sessions: sessions, measurements: measurements,
+                              profile: profile, manualSteps: steps, activities: activities)
         return try BackupFile.encoder().encode(file)
     }
 
@@ -71,6 +89,8 @@ struct BackupService {
 
     struct RestoreSummary {
         var exercises: Int, programs: Int, sessions: Int, measurements: Int
+        var activities: Int = 0
+        var manualSteps: Int = 0
     }
 
     /// Mevcut veriyi yedektekiyle değiştirir. İşlemden önce mevcut verinin bir güvenlik
@@ -96,6 +116,10 @@ struct BackupService {
             for p in try context.fetch(FetchDescriptor<Program>()) { context.delete(p) }
             for e in try context.fetch(FetchDescriptor<Exercise>()) { context.delete(e) }
             for m in try context.fetch(FetchDescriptor<BodyMeasurement>()) { context.delete(m) }
+            // v3 alanları: yedekte varsa değiştirilir; eski (v1/v2) yedekte yoksa mevcut aktivite verileri KORUNUR.
+            if file.profile != nil { for p in try context.fetch(FetchDescriptor<UserProfile>()) { context.delete(p) } }
+            if file.manualSteps != nil { for e in try context.fetch(FetchDescriptor<ManualStepEntry>()) { context.delete(e) } }
+            if file.activities != nil { for a in try context.fetch(FetchDescriptor<ManualActivity>()) { context.delete(a) } }
             // Silmeler kaydedilmeden yeni kayıtlar eklenirse unique alanlar çakışabilir
             try context.save()
         } catch {
@@ -184,6 +208,34 @@ struct BackupService {
             for m in file.measurements {
                 context.insert(BodyMeasurement(uid: m.uid, date: m.date, bodyWeight: m.bodyWeight, waist: m.waist, note: m.note))
             }
+            if let p = file.profile {
+                let d = ProfileData(age: p.age, sex: Sex(rawValue: p.sex) ?? .male, heightCm: p.heightCm, weightKg: p.weightKg,
+                                    waistCm: p.waistCm, activityLevel: ActivityLevel(rawValue: p.activityLevel) ?? .sedentary,
+                                    occupation: Occupation(rawValue: p.occupation) ?? .desk, goal: FitnessGoal(rawValue: p.goal) ?? .recomp,
+                                    trainingDaysText: p.trainingDaysText)
+                let profile = UserProfile(d)
+                profile.calorieAdjustment = p.calorieAdjustment
+                profile.adjustmentUpdatedAt = p.adjustmentUpdatedAt
+                profile.healthKitEnabled = p.healthKitEnabled
+                profile.favoriteKinds = p.favoriteKinds.compactMap(ActivityKind.init(rawValue:))
+                context.insert(profile)
+            }
+            for e in file.manualSteps ?? [] {
+                let entry = ManualStepEntry(uid: e.uid, date: e.date, steps: e.steps, source: ManualStepSource(rawValue: e.source) ?? .custom,
+                                            minutes: e.minutes, note: e.note)
+                context.insert(entry)
+            }
+            for a in file.activities ?? [] {
+                let act = ManualActivity(uid: a.uid, date: a.date, startTime: a.startTime, minutes: a.minutes,
+                                         kind: ActivityKind(rawValue: a.kind) ?? .other, intensity: Intensity(rawValue: a.intensity) ?? .moderate,
+                                         deviceWorn: a.deviceWorn, isPlanned: a.isPlanned, note: a.note)
+                act.kcalOverride = a.kcalOverride
+                act.sourceRaw = a.source
+                act.sessionUID = a.sessionUID
+                act.estimatedKcal = a.estimatedKcal
+                act.estimateNote = a.estimateNote
+                context.insert(act)
+            }
             try context.save()
         } catch {
             // Eklemeler başarısız olursa: geri al ve kullanıcıya bildir.
@@ -191,6 +243,7 @@ struct BackupService {
             throw error
         }
         return RestoreSummary(exercises: file.exercises.count, programs: file.programs.count,
-                              sessions: file.sessions.count, measurements: file.measurements.count)
+                              sessions: file.sessions.count, measurements: file.measurements.count,
+                              activities: file.activities?.count ?? 0, manualSteps: file.manualSteps?.count ?? 0)
     }
 }

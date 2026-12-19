@@ -3,7 +3,11 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct SettingsView: View {
+    /// Sayfa olarak açıldığında "Bitti" düğmesi
+    var showsDone = false
     @Environment(\.modelContext) private var context
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage(SettingsKey.exportActivity) private var exportActivity = false
     @AppStorage(SettingsKey.theme) private var themeRaw = AppTheme.system.rawValue
     @AppStorage(SettingsKey.restNotifications) private var restNotifications = true
     @AppStorage(SettingsKey.keepScreenAwake) private var keepScreenAwake = true
@@ -70,9 +74,11 @@ struct SettingsView: View {
 
                 Section {
                     Stepper("Son \(performanceDays) gün", value: $performanceDays, in: 7...180, step: 7)
+                    Toggle("Aktivite ve enerji verilerini ekle", isOn: $exportActivity)
                     Button {
-                        let json = PerformanceExporter.export(days: performanceDays, context: context)
-                        exportSheet = ("Performans verisi", PromptTemplates.performanceIntro + json, "performans_\(performanceDays)gun.txt")
+                        let json = PerformanceExporter.export(days: performanceDays, context: context, includeActivity: exportActivity)
+                        let intro = PromptTemplates.performanceIntro + (exportActivity ? PromptTemplates.activityNote : "")
+                        exportSheet = ("Performans verisi", intro + json, "performans_\(performanceDays)gun.txt")
                     } label: { Label("Performans verilerimi dışa aktar", systemImage: "square.and.arrow.up") }
                     Button {
                         exportSheet = ("ChatGPT promptu", PromptTemplates.programRequest, "chatgpt_program_prompt.txt")
@@ -80,7 +86,7 @@ struct SettingsView: View {
                 } header: {
                     Text("ChatGPT")
                 } footer: {
-                    Text("Performans dışa aktarımı; aktif programı, antrenman kayıtlarını, hareket özetlerini ve vücut ölçülerini içerir. Kopyalayıp ChatGPT'ye yapıştırabilirsin.")
+                    Text("Performans dışa aktarımı; aktif programı, antrenman kayıtlarını, hareket özetlerini ve vücut ölçülerini içerir. \"Aktivite ve enerji\" açıksa profil, günlük adımlar (Apple Health ve manuel ayrı), aktiviteler, tahmini enerji ve kalori hedefi de eklenir. Uygulama hiçbir veriyi göndermez; metni sen kopyalayıp paylaşırsın.")
                 }
 
                 Section {
@@ -106,6 +112,11 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle("Ayarlar")
+            .toolbar {
+                if showsDone {
+                    ToolbarItem(placement: .confirmationAction) { Button("Bitti") { dismiss() } }
+                }
+            }
             .fileExporter(isPresented: $showBackupExporter, document: backupDocument, contentType: .json,
                           defaultFilename: BackupService.fileName()) { result in
                 switch result {
@@ -147,7 +158,7 @@ struct SettingsView: View {
         pendingRestore = nil
         do {
             let s = try BackupService(context: context).restore(file)
-            message = ("Geri yükleme tamamlandı", "\(s.programs) program, \(s.sessions) antrenman, \(s.exercises) hareket, \(s.measurements) ölçüm yüklendi.")
+            message = ("Geri yükleme tamamlandı", "\(s.programs) program, \(s.sessions) antrenman, \(s.exercises) hareket, \(s.measurements) ölçüm, \(s.activities) aktivite, \(s.manualSteps) manuel adım kaydı yüklendi.")
         } catch {
             message = ("Geri yükleme başarısız", "\(error.localizedDescription)\nÖnceki verilerin geri getirildi.")
         }

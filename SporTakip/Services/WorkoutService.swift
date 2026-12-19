@@ -329,6 +329,8 @@ struct WorkoutService {
             }
         }
         Persistence.save(context, "Antrenman")
+        // Günlük aktivite: antrenmandan tahmini enerji kaydı (elle düzeltilmiş kcal korunur)
+        ActivityService(context: context).syncWorkout(session)
     }
 
     func discard(_ session: WorkoutSession) {

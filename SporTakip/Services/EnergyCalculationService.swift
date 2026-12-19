@@ -1,0 +1,212 @@
+import Foundation
+import SwiftData
+
+/// Bir günün enerji özeti: girdi, sonuç, kalori hedefi ve kayıtlar
+struct EnergyDay: Identifiable {
+    var id: String { key }
+    let key: String
+    let date: Date
+    let phase: DayPhase
+    let input: DayEnergyInput
+    let result: DayEnergyResult
+    let target: CalorieTarget
+    let health: DailyActivity?
+    let manualSteps: [ManualStepEntry]
+    let activities: [ManualActivity]
+
+    var manualStepTotal: Int { manualSteps.reduce(0) { $0 + $1.steps } }
+    var hasTraining: Bool { activities.contains { !$0.isPlanned } || !(health?.hkWorkouts.isEmpty ?? true) }
+    var doneActivityMinutes: Int {
+        activities.filter { !$0.isPlanned }.reduce(0) { $0 + $1.minutes }
+    }
+}
+
+struct WeeklyEnergySummary {
+    let from: Date
+    let to: Date
+    let days: Int
+    let averageTDEE: Double
+    let averageTarget: Double
+    let averageSteps: Double?
+    let trainingDays: Int
+    let projectedDays: Int
+}
+
+/// SwiftData kayıtlarından günlük enerji girdisini kurar. Ağ erişimi yoktur; veri cihazdan çıkmaz.
+struct EnergyCalculationService {
+    let context: ModelContext
+    var now: Date = .now
+
+    /// Bugün öngörüsü için kaç tam güne bakılır
+    static let historyDays = 14
+
+    var profile: UserProfile { ActivityService.profile(context) }
+
+    // MARK: Vücut ölçüleri
+
+    /// O gün için kilo: o güne kadarki son ölçüm → Apple Health → profil
+    func weightKg(on day: Date) -> Double {
+        let end = ActivityDay.end(day)
+        var d = FetchDescriptor<BodyMeasurement>(predicate: #Predicate<BodyMeasurement> { $0.date < end && $0.bodyWeight != nil },
+                                                 sortBy: [SortDescriptor(\.date, order: .reverse)])
+        d.fetchLimit = 1
+        if let w = (try? context.fetch(d))?.first?.bodyWeight, w > 0 { return w }
+        var h = FetchDescriptor<DailyActivity>(predicate: #Predicate<DailyActivity> { $0.date < end && $0.hkBodyWeight != nil },
+                                               sortBy: [SortDescriptor(\.date, order: .reverse)])
+        h.fetchLimit = 1
+        if let w = (try? context.fetch(h))?.first?.hkBodyWeight, w > 0 { return w }
+        return profile.weightKg
+    }
+
+    /// Kilo serisi: manuel ölçümler öncelikli, ölçüm olmayan günlerde Apple Health
+    func weightSeries(from: Date, to: Date) -> [DatedValue] {
+        let ms = ((try? context.fetch(FetchDescriptor<BodyMeasurement>(predicate: #Predicate<BodyMeasurement> { $0.date >= from && $0.date < to })))) ?? []
+        var byDay: [String: DatedValue] = [:]
+        for m in ms { if let w = m.bodyWeight { byDay[ActivityDay.key(m.date)] = DatedValue(date: m.date, value: w) } }
+        let hk = (try? context.fetch(FetchDescriptor<DailyActivity>(predicate: #Predicate<DailyActivity> { $0.date >= from && $0.date < to }))) ?? []
+        for h in hk {
+            if let w = h.hkBodyWeight, byDay[h.dayKey] == nil { byDay[h.dayKey] = DatedValue(date: ActivityService.anchor(h.date), value: w) }
+        }
+        return byDay.values.sorted { $0.date < $1.date }
+    }
+
+    func waistSeries(from: Date, to: Date) -> [DatedValue] {
+        let ms = (try? context.fetch(FetchDescriptor<BodyMeasurement>(predicate: #Predicate<BodyMeasurement> { $0.date >= from && $0.date < to },
+                                                                      sortBy: [SortDescriptor(\.date)]))) ?? []
+        return ms.compactMap { m in m.waist.map { DatedValue(date: m.date, value: $0) } }
+    }
+
+    // MARK: Günler
+
+    private struct Snapshot {
+        var health: [String: DailyActivity] = [:]
+        var steps: [String: [ManualStepEntry]] = [:]
+        var activities: [String: [ManualActivity]] = [:]
+    }
+
+    private func snapshot(from: Date, to: Date) -> Snapshot {
+        var s = Snapshot()
+        let hk = (try? context.fetch(FetchDescriptor<DailyActivity>(predicate: #Predicate<DailyActivity> { $0.date >= from && $0.date < to }))) ?? []
+        for h in hk { s.health[h.dayKey] = h }
+        for e in ActivityService.steps(context, from: from, to: to) { s.steps[ActivityDay.key(e.date), default: []].append(e) }
+        for a in ActivityService.activities(context, from: from, to: to) { s.activities[ActivityDay.key(a.date), default: []].append(a) }
+        return s
+    }
+
+    private func makeInput(day: Date, phase: DayPhase, snap: Snapshot, profile p: ProfileData, healthOn: Bool) -> (DayEnergyInput, DailyActivity?, [ManualStepEntry], [ManualActivity]) {
+        let key = ActivityDay.key(day)
+        // Apple Health kapalıysa önbellek kullanılmaz (eski veriler hesaba girmez)
+        let h = healthOn ? snap.health[key] : nil
+        let steps = snap.steps[key] ?? []
+        let acts = snap.activities[key] ?? []
+        let input = DayEnergyInput(profile: p, weightKg: weightKg(on: day), phase: phase,
+                                   hkSteps: h?.hkSteps, hkActiveKcal: h?.hkActiveEnergy, hkRestingKcal: h?.hkRestingEnergy,
+                                   hkWorkouts: h?.hkWorkouts ?? [], manualSteps: Double(steps.reduce(0) { $0 + $1.steps }),
+                                   activities: acts.map(\.input))
+        return (input, h, steps, acts)
+    }
+
+    /// [from, to] aralığındaki günler (dahil). Tamamlanmamış günler son 14 tam günün ortalamasıyla öngörülür.
+    func days(from: Date, to: Date) -> [EnergyDay] {
+        let prof = profile
+        let p = prof.data
+        let healthOn = prof.healthKitEnabled
+        let first = ActivityDay.start(from), last = ActivityDay.start(to)
+        let histStart = ActivityDay.add(-Self.historyDays, to: min(first, ActivityDay.start(now)))
+        let snap = snapshot(from: histStart, to: ActivityDay.end(last))
+
+        var completeCache: [String: DayEnergyResult] = [:]
+        func completeResult(_ day: Date) -> DayEnergyResult {
+            let k = ActivityDay.key(day)
+            if let r = completeCache[k] { return r }
+            let r = EnergyCalculator.day(makeInput(day: day, phase: .complete, snap: snap, profile: p, healthOn: healthOn).0)
+            completeCache[k] = r
+            return r
+        }
+
+        var result: [EnergyDay] = []
+        var day = first
+        while day <= last {
+            let phase = ActivityDay.phase(of: day, now: now)
+            let made = makeInput(day: day, phase: phase, snap: snap, profile: p, healthOn: healthOn)
+            var input = made.0
+            let h = made.1, steps = made.2, acts = made.3
+            var r = EnergyCalculator.day(input)
+            if phase != .complete {
+                // Son 14 tam gün: aynı yöntemle hesaplanan günlerin hareket ortalaması + Health dinlenme ortalaması
+                let anchor = min(day, ActivityDay.start(now))
+                let hist = (1...Self.historyDays).map { completeResult(ActivityDay.add(-$0, to: anchor)) }
+                let same = hist.filter { $0.method == r.method && r.method != .profile }
+                if same.count >= 3 { input.typicalMovement = same.map(\.movement.kcal).reduce(0, +) / Double(same.count) }
+                let rests = hist.filter { $0.ree.source == .measured }.map(\.ree.kcal)
+                if rests.count >= 3 { input.restingReference = rests.reduce(0, +) / Double(rests.count) }
+                r = EnergyCalculator.day(input)
+            } else {
+                completeCache[ActivityDay.key(day)] = r
+            }
+            let t = CalorieTargets.target(tdee: r.tdee, bmr: r.bmr, sex: p.sex, goal: p.goal,
+                                          estimatedExerciseKcal: r.estimatedExerciseKcal, adjustment: prof.calorieAdjustment)
+            result.append(EnergyDay(key: ActivityDay.key(day), date: day, phase: phase, input: input, result: r, target: t,
+                                    health: h, manualSteps: steps, activities: acts))
+            day = ActivityDay.add(1, to: day)
+        }
+        return result
+    }
+
+    func day(_ date: Date) -> EnergyDay { days(from: date, to: date)[0] }
+
+    /// Seçili gün dahil son 7 günün ortalaması
+    func weekly(endingAt date: Date) -> WeeklyEnergySummary {
+        let ds = days(from: ActivityDay.add(-6, to: date), to: date).filter { $0.phase != .future || ActivityDay.isSameDay($0.date, date) }
+        return Self.summarize(ds)
+    }
+
+    static func summarize(_ ds: [EnergyDay]) -> WeeklyEnergySummary {
+        let n = Double(max(ds.count, 1))
+        let stepDays = ds.compactMap(\.result.totalSteps)
+        return WeeklyEnergySummary(from: ds.first?.date ?? .now, to: ds.last?.date ?? .now, days: ds.count,
+                                   averageTDEE: ds.reduce(0) { $0 + $1.result.tdee } / n,
+                                   averageTarget: ds.reduce(0) { $0 + Double($1.target.recommended) } / n,
+                                   averageSteps: stepDays.isEmpty ? nil : stepDays.reduce(0, +) / Double(stepDays.count),
+                                   trainingDays: ds.filter(\.hasTraining).count,
+                                   projectedDays: ds.filter { $0.phase != .complete }.count)
+    }
+
+    // MARK: Eğilim (2-4 hafta)
+
+    func performancePoints(from: Date) -> [PerformancePoint] {
+        HistoryService.finishedSessions(context).filter { $0.startedAt >= from }.flatMap { s in
+            s.exercises.compactMap { se -> PerformancePoint? in
+                let best = se.completedWorkingSets.compactMap { set -> Double? in
+                    guard let w = set.weight, w > 0, let r = set.reps, r > 0 else { return nil }
+                    return Metrics.estimatedOneRepMax(weight: w, reps: r)
+                }.max()
+                return best.map { PerformancePoint(date: s.startedAt, exerciseId: se.exerciseId, estimatedOneRepMax: $0) }
+            }
+        }
+    }
+
+    func trend() -> TrendAssessment {
+        let from = ActivityDay.add(-AdaptiveEnergy.windowDays, to: now)
+        let to = ActivityDay.end(now)
+        let p = profile
+        return AdaptiveEnergy.assess(goal: p.goal, weights: weightSeries(from: from, to: to), waists: waistSeries(from: from, to: to),
+                                     performance: performancePoints(from: from), now: now,
+                                     lastAdjustmentAt: p.adjustmentUpdatedAt, currentAdjustment: p.calorieAdjustment)
+    }
+
+    /// Yalnızca kullanıcı onayıyla çağrılır
+    func applyAdjustment(_ delta: Int) {
+        let p = profile
+        p.calorieAdjustment += Double(delta)
+        p.adjustmentUpdatedAt = now
+        Persistence.save(context, "Kalori düzeltmesi")
+    }
+
+    func resetAdjustment() {
+        let p = profile
+        p.calorieAdjustment = 0
+        p.adjustmentUpdatedAt = now
+        Persistence.save(context, "Kalori düzeltmesi")
+    }
+}

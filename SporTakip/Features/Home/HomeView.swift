@@ -16,6 +16,7 @@ struct HomeView: View {
     @State private var showImport = false
     @State private var showRoutineBuilder = false
     @State private var errorMessage: String?
+    @State private var showSettings = false
 
     /// Ana program yalnızca spor salonu programlarından seçilir; ev rutinleri rotasyonu etkilemez.
     private var activeProgram: Program? {
@@ -48,6 +49,13 @@ struct HomeView: View {
             }
             .background(Color(.systemGroupedBackground))
             .navigationTitle("Antrenman")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { showSettings = true } label: { Image(systemName: "gearshape") }
+                        .accessibilityLabel("Ayarlar")
+                }
+            }
+            .sheet(isPresented: $showSettings) { SettingsView(showsDone: true) }
             .fullScreenCover(item: $presentedSession, onDismiss: {
                 if let f = finishedSession { summarySession = f; finishedSession = nil }
             }) { session in

@@ -5,7 +5,10 @@ import SwiftData
 enum PerformanceExporter {
     /// - Parameter unit: Dışa aktarılan ağırlıkların birimi (varsayılan: Ayarlar'daki birim).
     ///   Veritabanı kg tutar; burada dönüştürülür.
-    static func export(days: Int, context: ModelContext, unit: WeightUnit = AppSettings.unit, now: Date = .now) -> String {
+    /// - Parameter includeActivity: Profil, günlük adım/aktivite ve enerji tahminleri eklensin mi.
+    ///   Sağlık verisi içerdiği için varsayılan KAPALI; metni kullanıcı kendisi kopyalar, uygulama hiçbir yere göndermez.
+    static func export(days: Int, context: ModelContext, unit: WeightUnit = AppSettings.unit, now: Date = .now,
+                       includeActivity: Bool = false) -> String {
         let since = Calendar.current.date(byAdding: .day, value: -days, to: now) ?? .distantPast
         let iso = ISO8601DateFormatter()
         iso.formatOptions = [.withFullDate]
@@ -93,11 +96,100 @@ enum PerformanceExporter {
             .filter { $0.date >= since }
             .map { PerformanceExport.Measurement(date: iso.string(from: $0.date), body_weight: w($0.bodyWeight), waist_cm: $0.waist) }
 
-        let export = PerformanceExport(generated_at: isoFull.string(from: now), period_days: days,
+        var export = PerformanceExport(generated_at: isoFull.string(from: now), period_days: days,
                                        weight_unit: unit.rawValue, active_program: programDoc,
                                        next_workout_id: active?.nextDay?.dayId, sessions: Array(sessionRows),
                                        exercise_summaries: summaries, body_measurements: measurements)
+        if includeActivity {
+            ActivityExporter.fill(&export, days: days, context: context, now: now)
+        }
         return (try? export.jsonString()) ?? "{}"
+    }
+}
+
+/// Performans dışa aktarımına aktivite/enerji bölümü (schema 1.2)
+enum ActivityExporter {
+    static func fill(_ export: inout PerformanceExport, days: Int, context: ModelContext, now: Date) {
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withFullDate]
+        let time = DateFormatter()
+        time.dateFormat = "HH:mm"
+        time.locale = Locale(identifier: "en_US_POSIX")
+        let service = EnergyCalculationService(context: context, now: now)
+        let prof = service.profile
+        let p = prof.data
+        let span = max(1, min(days, 180))
+        let list = service.days(from: ActivityDay.add(-(span - 1), to: now), to: now)
+        let weightKg = service.weightKg(on: now)
+        func r1(_ v: Double?) -> Double? { v.map { ($0 * 10).rounded() / 10 } }
+        func i(_ v: Double?) -> Int? { v.map { Int($0.rounded()) } }
+
+        export.profile = .init(age: p.age, sex: p.sex.rawValue, height_cm: p.heightCm, weight_kg: r1(weightKg) ?? p.weightKg,
+                               waist_cm: p.waistCm, occupation: p.occupation.rawValue, activity_level: p.activityLevel.rawValue,
+                               training_days_per_week: p.trainingDaysText, goal: p.goal.rawValue,
+                               bmr_kcal: Int(EnergyMath.bmr(weightKg: weightKg, heightCm: p.heightCm, age: p.age, sex: p.sex).rounded()),
+                               approved_calorie_adjustment: Int(prof.calorieAdjustment))
+
+        let measurements = (try? context.fetch(FetchDescriptor<BodyMeasurement>())) ?? []
+        func measurement(_ d: EnergyDay) -> BodyMeasurement? {
+            measurements.filter { ActivityDay.isSameDay($0.date, d.date) }.max { $0.date < $1.date }
+        }
+
+        export.daily_activity = list.map { d -> PerformanceExport.DailyActivity in
+            let r = d.result
+            let acts: [PerformanceExport.Activity] = r.activities.map { c in
+                let rec = d.activities.first { $0.uid.uuidString == c.id }
+                let counted: String
+                switch c.status {
+                case .counted: counted = "counted"
+                case .planned: counted = "planned_projection"
+                case .includedInHealth: counted = "included_in_health_active_energy"
+                case .excluded: counted = "excluded_duplicate_or_not_done"
+                }
+                return PerformanceExport.Activity(type: c.kind?.rawValue ?? "other", name: c.label, minutes: c.minutes ?? 0,
+                                                  intensity: rec?.intensity.rawValue, kcal: Int(c.kcal.rounded()),
+                                                  kcal_source: c.source.rawValue, counted: counted,
+                                                  planned: rec?.isPlanned == true ? true : nil,
+                                                  start_time: rec?.startTime.map { time.string(from: $0) })
+            }
+            let m = measurement(d)
+            return PerformanceExport.DailyActivity(
+                date: iso.string(from: d.date), day_complete: d.phase == .complete,
+                health_steps: i(d.input.hkSteps), manual_steps_estimated: d.manualStepTotal, total_steps_estimated: i(r.totalSteps),
+                health_active_energy_kcal: i(d.input.hkActiveKcal), health_resting_energy_kcal: i(d.input.hkRestingKcal),
+                sleep_hours: r1(d.health?.hkSleepHours), activities: acts, energy_method: r.method.rawValue,
+                estimated_tdee_kcal: Int(r.tdee.rounded()), calorie_target_kcal: d.target.recommended,
+                target_deficit_kcal: d.target.totalDeficit, body_weight_kg: r1(m?.bodyWeight), waist_cm: m?.waist)
+        }
+
+        let byWeek = Dictionary(grouping: list) { CalendarHelper.startOfWeek($0.date) }
+        export.weekly_averages = byWeek.keys.sorted().map { wk -> PerformanceExport.WeeklyAverage in
+            let ds = byWeek[wk] ?? []
+            let s = EnergyCalculationService.summarize(ds)
+            return PerformanceExport.WeeklyAverage(week_start: iso.string(from: wk), days_with_data: ds.count,
+                                                   avg_total_steps: i(s.averageSteps), avg_estimated_tdee_kcal: Int(s.averageTDEE.rounded()),
+                                                   avg_calorie_target_kcal: Int(s.averageTarget.rounded()), training_days: s.trainingDays,
+                                                   activity_minutes: ds.reduce(0) { $0 + $1.doneActivityMinutes })
+        }
+
+        let methods = Set(list.map(\.result.method))
+        var sources = ["Mifflin-St Jeor BMR (profil + son kilo ölçümü)"]
+        if methods.contains(.health) { sources.append("Apple Health aktif/dinlenme enerjisi ve antrenmanları (ölçülen)") }
+        if methods.contains(.steps) { sources.append("Apple Health adım sayısı (adımlardan net yürüme enerjisi)") }
+        if methods.contains(.profile) { sources.append("Profil aktivite seviyesi (Apple Health verisi olmayan günler)") }
+        if list.contains(where: { $0.manualStepTotal > 0 }) { sources.append("Manuel tahmini adımlar (telefonun kaydetmediği hareket)") }
+        if list.contains(where: { !$0.activities.isEmpty }) { sources.append("Manuel aktiviteler ve SporTakip antrenmanları (net MET tahmini)") }
+        let trend = service.trend()
+        export.energy_model = .init(
+            note: "Tüm enerji değerleri tahminidir. kcal_source: measured = Apple Health ölçümü, estimated = uygulama tahmini.",
+            data_sources: sources,
+            rules: ["Apple Health aktif enerjisi kullanıldığında adımlar ve Health antrenmanları tekrar eklenmez.",
+                    "Health antrenmanıyla eşleşen manuel aktivite hariç tutulur.",
+                    "Aktiviteler net MET ((MET-1) x kg x saat) ile eklenir; BMR'ye brüt MET eklenmez.",
+                    "Manuel adımlardan aynı gün telefonsuz yapılan sporun adımları düşülür.",
+                    "Tamamlanmamış gün: hareket son 14 günün ortalamasıyla, planlanan sporlar eklenerek öngörülür.",
+                    "Kalori hedefi = TDEE - hedef açığı - tahmini spor kalorisinin %25'i (en fazla 200) + onaylı düzeltme; alt sınır max(BMR, 1500/1200)."],
+            trend: trend.reasons.joined(separator: " "))
     }
 }
 
@@ -158,6 +250,11 @@ enum PromptTemplates {
         }
       ]
     }
+    """
+
+    static let activityNote = """
+    Veride "daily_activity" bölümü varsa: günlük adımlar (Apple Health ve manuel tahmini ayrı), aktiviteler, tahmini enerji harcaması (estimated_tdee_kcal) ve günlük kalori hedefi bulunur. Bunlar tahmindir; "energy_model" hangi kaynakların ve kuralların kullanıldığını açıklar. Programı planlarken haftalık aktivite yükünü (ör. voleybol günleri) ve kalori hedefini de dikkate al.
+
     """
 
     static let performanceIntro = """

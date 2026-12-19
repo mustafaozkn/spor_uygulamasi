@@ -485,5 +485,6 @@ enum AppSchema {
     static let models: [any PersistentModel.Type] = [
         Exercise.self, Program.self, ProgramVersion.self, WorkoutDay.self, TemplateExercise.self,
         WorkoutSession.self, SessionExercise.self, SetEntry.self, BodyMeasurement.self,
+        UserProfile.self, DailyActivity.self, ManualStepEntry.self, ManualActivity.self,
     ]
 }

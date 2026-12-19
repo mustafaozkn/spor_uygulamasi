@@ -1,19 +1,23 @@
 import SwiftData
 import SwiftUI
 
-enum AppTab: Hashable { case workout, history, progress, programs, settings }
+enum AppTab: Hashable { case workout, activity, history, progress, programs }
 
 struct RootView: View {
     @AppStorage(SettingsKey.theme) private var themeRaw = AppTheme.system.rawValue
     @State private var tab: AppTab = .workout
     @Environment(\.modelContext) private var context
     @State private var saveErrors = SaveErrorCenter.shared
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         TabView(selection: $tab) {
             HomeView(selectedTab: $tab)
                 .tabItem { Label("Antrenman", systemImage: "figure.strengthtraining.traditional") }
                 .tag(AppTab.workout)
+            ActivityDayView()
+                .tabItem { Label("Aktivite", systemImage: "flame") }
+                .tag(AppTab.activity)
             HistoryView()
                 .tabItem { Label("Geçmiş", systemImage: "calendar") }
                 .tag(AppTab.history)
@@ -23,9 +27,6 @@ struct RootView: View {
             ProgramsView()
                 .tabItem { Label("Programlar", systemImage: "list.bullet.rectangle") }
                 .tag(AppTab.programs)
-            SettingsView()
-                .tabItem { Label("Ayarlar", systemImage: "gearshape") }
-                .tag(AppTab.settings)
         }
         .preferredColorScheme((AppTheme(rawValue: themeRaw) ?? .system).colorScheme)
         .alert("Kaydedilemedi", isPresented: Binding(get: { saveErrors.message != nil },
@@ -34,10 +35,16 @@ struct RootView: View {
         } message: {
             Text(saveErrors.message ?? "")
         }
-        #if DEBUG
-        .task {
-            SmokeTest.runRequested(context: context)
+        .onChange(of: scenePhase) { _, phase in
+            // Uygulama açıldığında Apple Health (izin verildiyse) son 14 gün için yenilenir
+            if phase == .active { Task { await HealthKitService.shared.sync(context: context, days: 14) } }
         }
-        #endif
+        .task {
+            #if DEBUG
+            if SmokeTest.runRequested(context: context) { return }
+            #endif
+            ActivityService.profile(context)
+            await HealthKitService.shared.sync(context: context, days: 14)
+        }
     }
 }

@@ -15,9 +15,12 @@ enum SmokeTest {
     static var isRequested: Bool { ProcessInfo.processInfo.arguments.contains(argument) }
     static var isMigrationCheckRequested: Bool { ProcessInfo.processInfo.arguments.contains(migrationArgument) }
 
-    static func runRequested(context: ModelContext) {
+    /// Bir kontrol çalıştırıldıysa true (uygulama açılış işleri atlanır)
+    @discardableResult
+    static func runRequested(context: ModelContext) -> Bool {
         if isMigrationCheckRequested { MigrationCheck.run(context: context) }
         if isRequested { IntegrationTests.runAll() }
+        return isMigrationCheckRequested || isRequested
     }
 
     static func write(_ text: String, to file: String) {
@@ -60,8 +63,15 @@ enum IntegrationTests {
         ("ekipman profili ve öneri motoru", { try IntegrationTests.equipmentProfile($0, $1) }),
         ("süre ölçümü", { try IntegrationTests.timingBreakdown($0, $1) }),
         ("dinlenme sayacı kalıcılığı", { try IntegrationTests.restTimerPersistence($0, $1) }),
-        ("yedek v2 gidiş-dönüş", { try IntegrationTests.backupRoundtrip($0, $1) }),
-        ("performans dışa aktarımı 1.1", { try IntegrationTests.performanceExport($0, $1) }),
+        ("yedek gidiş-dönüş (v1/v2 uyumu)", { try IntegrationTests.backupRoundtrip($0, $1) }),
+        ("performans dışa aktarımı", { try IntegrationTests.performanceExport($0, $1) }),
+        ("manuel adım: geçmiş gün ekle/düzenle/sil", { try IntegrationTests.manualStepsPastDay($0, $1) }),
+        ("geçmiş tarihli ve planlanan aktivite", { try IntegrationTests.pastAndPlannedActivities($0, $1) }),
+        ("antrenmandan aktivite kaydı", { try IntegrationTests.workoutActivityRecord($0, $1) }),
+        ("eksik Apple Health verisi", { try IntegrationTests.missingHealthData($0, $1) }),
+        ("Health antrenmanı mükerrer sayılmaz", { try IntegrationTests.healthDuplicate($0, $1) }),
+        ("yedek v3: profil ve aktiviteler", { try IntegrationTests.activityBackup($0, $1) }),
+        ("dışa aktarım: aktivite ve enerji", { try IntegrationTests.activityExport($0, $1) }),
     ]
 
     static func makeContext() throws -> ModelContext {
@@ -596,7 +606,8 @@ enum IntegrationTests {
 
         let text = PerformanceExporter.export(days: 30, context: ctx)
         guard let obj = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else { throw TestFailure("JSON değil") }
-        c.check(obj["schema_version"] as? String == "1.1", "şema sürümü")
+        c.check(obj["schema_version"] as? String == "1.2", "şema sürümü")
+        c.check(obj["daily_activity"] == nil && obj["profile"] == nil, "sağlık verisi varsayılan olarak dışa aktarılmaz")
         guard let sess = (obj["sessions"] as? [[String: Any]])?.first else { throw TestFailure("oturum yok") }
         let timing = sess["timing"] as? [String: Any]
         c.check(timing?["measured_rest_seconds"] as? Int == 90, "ölçülen dinlenme: \(String(describing: timing?["measured_rest_seconds"]))")
@@ -614,6 +625,214 @@ enum IntegrationTests {
         let summary = (obj["exercise_summaries"] as? [[String: Any]])?.first { $0["exercise_id"] as? String == "leg_press" }
         c.check(summary?["progression_decision"] as? String != nil, "ilerleme kararı")
         c.check((summary?["progression_reasons"] as? [String])?.isEmpty == false, "ilerleme gerekçeleri")
+    }
+
+    // MARK: 12) Manuel adımlar
+
+    static func healthDay(_ ctx: ModelContext, _ day: Date, steps: Double?, active: Double?, resting: Double? = nil,
+                          workouts: [HKWorkoutInfo] = []) {
+        let row = HealthKitService.row(for: ActivityDay.key(day), date: day, context: ctx)
+        row.hkSteps = steps; row.hkActiveEnergy = active; row.hkRestingEnergy = resting; row.hkWorkouts = workouts
+        row.lastSyncedAt = .now
+    }
+
+    static func manualStepsPastDay(_ ctx: ModelContext, _ c: Checker) throws {
+        let service = ActivityService(context: ctx)
+        let past = ActivityDay.add(-3, to: .now)
+        service.profile.healthKitEnabled = true
+        healthDay(ctx, past, steps: 6200, active: 280)
+        let e1 = service.addSteps(1000, on: past, source: .quick)
+        service.addSteps(500, on: past, source: .quick)
+        try ctx.save()
+        let energy = EnergyCalculationService(context: ctx)
+        var d = energy.day(past)
+        c.check(d.manualStepTotal == 1500 && d.result.totalSteps == 7700, "6200 + 1500 = 7700: \(String(describing: d.result.totalSteps))")
+        c.check(d.phase == .complete && d.result.method == .health, "geçmiş gün tam ve Health yöntemi")
+        c.check(energy.day(.now).manualStepTotal == 0, "geçmiş güne eklenen adım bugüne yansımamalı")
+        if let e1 { service.updateSteps(e1, steps: 2000, note: "telefonsuz yürüyüş") }
+        d = energy.day(past)
+        c.check(d.manualStepTotal == 2500 && d.manualSteps.contains { $0.note == "telefonsuz yürüyüş" }, "düzenleme")
+        if let e = d.manualSteps.first { service.deleteSteps(e) }
+        d = energy.day(past)
+        c.check(d.manualSteps.count == 1, "silme")
+        let fromDuration = EnergyMath.stepsFromWalking(minutes: 20, intensity: .moderate)
+        service.addSteps(fromDuration, on: past, source: .duration, minutes: 20)
+        c.check(energy.day(past).manualSteps.contains { $0.source == .duration && $0.minutes == 20 && $0.steps == 2100 }, "süreden adım")
+        // Health kapatılırsa önbellek hesaba girmez ama manuel adımlar kalır
+        service.profile.healthKitEnabled = false
+        let off = energy.day(past)
+        c.check(off.input.hkSteps == nil && off.result.method == .profile && off.manualStepTotal > 0, "Health kapalı → manuel kayıtlarla çalışır")
+    }
+
+    // MARK: 13) Geçmiş tarihli ve planlanan aktivite
+
+    static func pastAndPlannedActivities(_ ctx: ModelContext, _ c: Checker) throws {
+        let service = ActivityService(context: ctx)
+        let past = ActivityDay.add(-2, to: .now)
+        service.addActivity(kind: .volleyball, on: past, minutes: 90, intensity: .moderate)
+        service.addActivity(kind: .football, on: past, minutes: 60, intensity: .moderate, isPlanned: true)
+        let energy = EnergyCalculationService(context: ctx)
+        let d = energy.day(past)
+        c.check(d.activities.count == 2, "geçmiş güne kaydedildi")
+        c.near(d.result.exerciseKcal, EnergyMath.netKcal(met: 4, weightKg: 80, minutes: 90), "yalnızca yapılan voleybol sayılır", tol: 0.5)
+        c.check(energy.day(.now).activities.isEmpty, "bugüne yansımamalı")
+        // Bugün: plan öngörüye eklenir
+        let base = energy.day(.now).result.tdee
+        let plan = service.addActivity(kind: .volleyball, on: .now, minutes: 60, intensity: .moderate, isPlanned: true)
+        let withPlan = energy.day(.now)
+        c.check(withPlan.result.isProjection && withPlan.result.activities.first?.status == .planned, "plan öngörüde")
+        c.near(withPlan.result.tdee - base, 240 * 1.1, "plan TDEE'ye eklenir (+TEF)", tol: 1)
+        service.markDone(plan)
+        c.check(energy.day(.now).result.activities.first?.status == .counted, "yapıldı olarak işaretlendi")
+        // Gelecek gün planı
+        let tomorrow = ActivityDay.add(1, to: .now)
+        service.addActivity(kind: .football, on: tomorrow, minutes: 60, intensity: .high, isPlanned: true)
+        let t = energy.day(tomorrow)
+        c.check(t.phase == .future && t.result.activities.first?.status == .planned, "yarın için plan")
+        let w = energy.weekly(endingAt: .now)
+        c.check(w.days == 7 && w.trainingDays >= 2 && w.averageTarget > 0, "haftalık ortalama: \(w.days) gün, \(w.trainingDays) spor")
+    }
+
+    // MARK: 14) Antrenman → aktivite kaydı
+
+    static func workoutActivityRecord(_ ctx: ModelContext, _ c: Checker) throws {
+        let program = try sampleProgram(ctx)
+        let ws = WorkoutService(context: ctx)
+        let s = ws.start(day: program.days[0])
+        s.startedAt = Date.now.addingTimeInterval(-3600)
+        var t = s.startedAt.addingTimeInterval(60)
+        for se in s.sortedExercises {
+            for set in se.sortedSets where set.kind == .working {
+                set.weight = 50; set.reps = 10; set.rir = 2
+                ws.startSet(set, at: t)
+                _ = ws.complete(set, at: t.addingTimeInterval(40))
+                t = t.addingTimeInterval(150)
+            }
+        }
+        ws.finish(s, at: t)
+        let all = { (try? ctx.fetch(FetchDescriptor<ManualActivity>())) ?? [] }
+        guard let rec = all().first else { throw TestFailure("aktivite kaydı oluşmadı") }
+        c.check(all().count == 1 && rec.isFromWorkout && rec.kind == .strength && rec.sessionUID == s.uid, "otomatik kayıt")
+        c.check((rec.estimatedKcal ?? 0) > 0 && rec.estimateNote.contains("tahmin"), "tahmini kcal ve açıklama")
+        c.check(rec.intensity == .moderate, "RIR 2 → orta yoğunluk")
+        // Hacimden bağımsız: ağırlıkları değiştirip yeniden senkronlamak sonucu değiştirmez
+        let before = rec.estimatedKcal
+        for set in s.completedWorkingSets { set.weight = 200 }
+        ActivityService(context: ctx).syncWorkout(s)
+        c.check(rec.estimatedKcal == before, "kaldırılan hacim tahmini değiştirmemeli")
+        // Elle düzeltme korunur
+        rec.kcalOverride = 123
+        ActivityService(context: ctx).syncWorkout(s)
+        ActivityService(context: ctx).backfillWorkouts()
+        c.check(all().count == 1 && all().first?.kcalOverride == 123, "elle düzeltme korunur, kopya oluşmaz")
+        let day = EnergyCalculationService(context: ctx).day(.now)
+        c.check(day.result.activities.contains { $0.kcal == 123 && $0.status == .counted }, "düzeltilmiş değer hesapta")
+        // Antrenman silinirse enerji kaydı da kalkar
+        ctx.delete(s)
+        try ctx.save()
+        ActivityService(context: ctx).backfillWorkouts()
+        c.check(all().isEmpty, "silinen antrenmanın kaydı kaldırılmalı")
+    }
+
+    // MARK: 15) Eksik Apple Health verisi
+
+    static func missingHealthData(_ ctx: ModelContext, _ c: Checker) throws {
+        let service = ActivityService(context: ctx)
+        service.profile.healthKitEnabled = true
+        let past = ActivityDay.add(-1, to: .now)
+        let energy = EnergyCalculationService(context: ctx)
+        let none = energy.day(past)
+        c.check(none.result.method == .profile && none.result.totalSteps == nil, "Health kaydı yok → profil tahmini, adım nil")
+        healthDay(ctx, past, steps: nil, active: nil)
+        let empty = energy.day(past)
+        c.check(empty.result.method == .profile && empty.input.hkSteps == nil, "boş Health satırı sıfır sayılmaz")
+        let bmr = EnergyMath.bmr(weightKg: 80, heightCm: 177, age: 30, sex: .male)
+        c.near(empty.result.tdee, bmr * 1.1 * 1.1, "BMR × yaşam × TEF", tol: 1)
+        c.check(Double(empty.target.recommended) >= bmr, "hedef BMR altına inmez")
+        healthDay(ctx, past, steps: 8000, active: nil)
+        c.check(energy.day(past).result.method == .steps, "yalnızca adım → adım yöntemi")
+    }
+
+    // MARK: 16) Health antrenmanı + manuel kayıt
+
+    static func healthDuplicate(_ ctx: ModelContext, _ c: Checker) throws {
+        let service = ActivityService(context: ctx)
+        service.profile.healthKitEnabled = true
+        let past = ActivityDay.add(-1, to: .now)
+        let cal = ActivityDay.calendar
+        let start = cal.date(bySettingHour: 19, minute: 0, second: 0, of: past)!
+        healthDay(ctx, past, steps: 12000, active: 900, workouts: [
+            HKWorkoutInfo(id: "w1", kind: .volleyball, name: "Voleybol", start: start, end: start.addingTimeInterval(5400), activeKcal: 350)])
+        service.addActivity(kind: .volleyball, on: past, minutes: 90, intensity: .moderate, startTime: start.addingTimeInterval(600))
+        let d = EnergyCalculationService(context: ctx).day(past)
+        let manual = d.result.activities.first { !$0.id.hasPrefix("hk-") }
+        c.check(manual?.status == .excluded, "manuel voleybol eşleşti → hariç")
+        let bmr = EnergyMath.bmr(weightKg: 80, heightCm: 177, age: 30, sex: .male)
+        c.near(d.result.tdee, (bmr + 900) * 1.1, "aktif enerji bir kez sayılır", tol: 1)
+    }
+
+    // MARK: 17) Yedek v3
+
+    static func activityBackup(_ ctx: ModelContext, _ c: Checker) throws {
+        let service = ActivityService(context: ctx)
+        let p = service.profile
+        p.weightKg = 81; p.goal = .fatLoss; p.calorieAdjustment = 100; p.healthKitEnabled = true
+        p.favoriteKinds = [.volleyball, .tennis]
+        let past = ActivityDay.add(-5, to: .now)
+        service.addSteps(1500, on: past, source: .quick, note: "x")
+        let a = service.addActivity(kind: .volleyball, on: past, minutes: 90, intensity: .high, deviceWorn: true)
+        a.kcalOverride = 400
+        healthDay(ctx, past, steps: 5000, active: 300)
+        try ctx.save()
+        let file = try BackupFile.decode(try BackupService(context: ctx).makeBackup())
+        c.check(file.formatVersion == 3 && file.profile?.goal == "fatLoss" && file.manualSteps?.count == 1 && file.activities?.count == 1, "v3 içerik")
+        let other = try makeContext()
+        let sum = try BackupService(context: other).restore(file)
+        c.check(sum.activities == 1 && sum.manualSteps == 1, "özet")
+        let p2 = ActivityService.profile(other)
+        c.check(p2.weightKg == 81 && p2.goal == .fatLoss && p2.calorieAdjustment == 100 && p2.favoriteKinds == [.volleyball, .tennis], "profil geri geldi")
+        let acts = (try? other.fetch(FetchDescriptor<ManualActivity>())) ?? []
+        c.check(acts.first?.kcalOverride == 400 && acts.first?.deviceWorn == true && acts.first?.intensity == .high, "aktivite alanları")
+        c.check(((try? other.fetch(FetchDescriptor<DailyActivity>())) ?? []).isEmpty, "Apple Health önbelleği yedeğe yazılmaz")
+        c.check(ActivityService(context: other).steps(on: past).first?.steps == 1500, "manuel adım geçmiş günde")
+        // Eski (v2) yedek, mevcut aktivite verisini silmez
+        var v2 = try JSONSerialization.jsonObject(with: try BackupService(context: ctx).makeBackup()) as? [String: Any] ?? [:]
+        v2["formatVersion"] = 2
+        v2.removeValue(forKey: "profile"); v2.removeValue(forKey: "manualSteps"); v2.removeValue(forKey: "activities")
+        _ = try BackupService(context: other).restore(try BackupFile.decode(try JSONSerialization.data(withJSONObject: v2)))
+        c.check(((try? other.fetch(FetchDescriptor<ManualActivity>())) ?? []).count == 1 && ActivityService.profile(other).goal == .fatLoss,
+                "v2 yedeği aktivite verisini korur")
+    }
+
+    // MARK: 18) Dışa aktarım
+
+    static func activityExport(_ ctx: ModelContext, _ c: Checker) throws {
+        let service = ActivityService(context: ctx)
+        service.profile.healthKitEnabled = true
+        let past = ActivityDay.add(-1, to: .now)
+        healthDay(ctx, past, steps: 6200, active: 280)
+        service.addSteps(1500, on: past, source: .quick)
+        service.addActivity(kind: .core, on: past, minutes: 60, intensity: .moderate)
+        ctx.insert(BodyMeasurement(date: past, bodyWeight: 80.4, waist: 92.5))
+        try ctx.save()
+        let text = PerformanceExporter.export(days: 7, context: ctx, includeActivity: true)
+        guard let obj = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else { throw TestFailure("JSON değil") }
+        let profile = obj["profile"] as? [String: Any]
+        c.check(profile?["height_cm"] as? Double == 177 && profile?["goal"] as? String == "recomp", "profil")
+        let days = obj["daily_activity"] as? [[String: Any]] ?? []
+        c.check(days.count == 7, "7 gün: \(days.count)")
+        let key = ActivityDay.key(past)
+        let row = days.first { $0["date"] as? String == key }
+        c.check(row?["health_steps"] as? Int == 6200 && row?["manual_steps_estimated"] as? Int == 1500 && row?["total_steps_estimated"] as? Int == 7700, "adımlar ayrı")
+        c.check((row?["activities"] as? [[String: Any]])?.first?["minutes"] as? Int == 60, "aktivite süresi")
+        c.check((row?["estimated_tdee_kcal"] as? Int ?? 0) > 2000 && (row?["calorie_target_kcal"] as? Int ?? 0) > 1500, "enerji ve hedef")
+        c.check(row?["body_weight_kg"] as? Double == 80.4 && row?["waist_cm"] as? Double == 92.5, "kilo ve bel")
+        c.check(row?["energy_method"] as? String == "health", "yöntem")
+        let empty = days.first { $0["date"] as? String == ActivityDay.key(ActivityDay.add(-3, to: .now)) }
+        c.check(empty?["health_steps"] == nil || empty?["health_steps"] is NSNull, "eksik Health verisi 0 yazılmaz")
+        c.check((obj["weekly_averages"] as? [[String: Any]])?.isEmpty == false, "haftalık ortalamalar")
+        let model = obj["energy_model"] as? [String: Any]
+        c.check((model?["data_sources"] as? [String])?.isEmpty == false && (model?["note"] as? String)?.contains("tahmin") == true, "kaynaklar")
     }
 }
 
@@ -663,6 +882,16 @@ enum MigrationCheck {
         } catch {
             c.failures.append("yedek hatası: \(error)")
         }
+        // Aktivite modülü: profil oluşturulur, eski antrenmanlardan aktivite kaydı üretilir, eski veri bozulmaz
+        let profile = ActivityService.profile(ctx)
+        c.check(profile.heightCm == 177 && profile.goal == .recomp && profile.occupation == .desk && !profile.healthKitEnabled, "başlangıç profili")
+        ActivityService(context: ctx).backfillWorkouts(days: 3650)
+        let records = (try? ctx.fetch(FetchDescriptor<ManualActivity>())) ?? []
+        c.check(records.count == 2 && records.allSatisfy { $0.isFromWorkout && $0.kind == .strength && $0.estimatedKcal != nil },
+                "eski antrenmanlardan aktivite kaydı: \(records.count)")
+        let energy = EnergyCalculationService(context: ctx).day(.now)
+        c.check(energy.result.method == .profile && energy.target.recommended > 1500, "enerji hesabı eski veriyle çalışmalı")
+        c.check(abs(EnergyCalculationService(context: ctx).weightKg(on: .now) - 82.5) < 0.01, "kilo eski ölçümden alınmalı")
         c.check(HistoryService.allSessions(ctx).count == 2, "kontrol sonrası veri değişmemeli")
         SmokeTest.write(c.failures.isEmpty ? "OK" : "FAIL\n" + c.failures.joined(separator: "\n"), to: "migration_result.txt")
     }

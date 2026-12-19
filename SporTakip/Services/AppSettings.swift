@@ -15,6 +15,8 @@ enum SettingsKey {
     static let trackSetStart = "settings.trackSetStart"
     /// Kilit ekranında dinlenme sayacı (Live Activity)
     static let liveActivities = "settings.liveActivities"
+    /// ChatGPT dışa aktarımına aktivite/enerji (sağlık) verisi eklensin mi – varsayılan kapalı
+    static let exportActivity = "settings.exportActivity"
 
     /// Artış adımı – birime göre ayrı saklanır (değer o birimdedir)
     static func increment(_ eq: Equipment, unit: WeightUnit) -> String {
