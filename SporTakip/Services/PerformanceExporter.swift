@@ -117,11 +117,15 @@ enum PromptTemplates {
 
     Program güncellemesinde program_id değerini koru ve program_version değerini artır.
 
+    Süre bazlı hareketlerde "tracking": "time" ve "duration_seconds_min"/"duration_seconds_max" kullan (reps alanları gerekmez). Tek kol/bacak hareketlerinde "per_side": true ekle.
+
     Import edilecek çıktıda JSON dışında herhangi bir açıklama veya Markdown bulunmasın.
 
-    ŞEMA (schema_version 1.0):
+    Ev rutini (core/esneme) istersem ayrı bir program olarak "category": "home" ve "routine_type": "core" | "stretching" | "mobility" ile üret; ana programı etkilemez.
+
+    ŞEMA (schema_version 1.1 – 1.0 ile uyumlu, yeni alanlar isteğe bağlı):
     {
-      "schema_version": "1.0",                 // zorunlu
+      "schema_version": "1.1",                 // zorunlu
       "program_id": "full_body_abc",           // zorunlu, kalıcı
       "program_version": 2,                    // zorunlu, her güncellemede artar
       "name": "Full Body A-B-C",               // zorunlu
@@ -147,6 +151,7 @@ enum PromptTemplates {
               "muscle_group": "Chest",
               "equipment": "machine",                 // barbell|dumbbell|machine|cable|smith_machine|kettlebell|bodyweight|band|other
               "alternatives": ["dumbbell_bench_press"],
+              "target_weight": 30,                    // isteğe bağlı: başlangıç ağırlığı (weight_unit)
               "notes": ""
             }
           ]
@@ -156,7 +161,7 @@ enum PromptTemplates {
     """
 
     static let performanceIntro = """
-    Aşağıda kişisel fitness uygulamamdan dışa aktardığım son antrenman kayıtlarım var. Gerçek performansımı analiz et; ağırlık artışlarını ve program değişikliklerini planla. Ardından, daha önce verdiğin şemaya tamamen uygun ve uygulamama doğrudan import edebileceğim yeni program JSON'unu üret (program_id aynı kalsın, program_version artsın, mevcut exercise_id değerlerini değiştirme).
+    Aşağıda kişisel fitness uygulamamdan dışa aktardığım son antrenman kayıtlarım var. Gerçek performansımı analiz et (yalnızca "measured_" ile başlayan süreler gerçek ölçümdür; skipped_sets yapılmayan setlerdir, equipment kullanılabilir ağırlıkları gösterir); ağırlık artışlarını ve program değişikliklerini planla. Ardından, daha önce verdiğin şemaya tamamen uygun ve uygulamama doğrudan import edebileceğim yeni program JSON'unu üret (program_id aynı kalsın, program_version artsın, mevcut exercise_id değerlerini değiştirme).
 
     """
 }

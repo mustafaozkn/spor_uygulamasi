@@ -26,6 +26,10 @@ jobs:
           xcodebuild -project SporTakip.xcodeproj -target SporTakip -sdk iphonesimulator \
             -configuration Debug CODE_SIGNING_ALLOWED=NO SYMROOT="$PWD/build" build > build.log 2>&1 || true
           grep -E "error:|warning:" build.log | grep -v "appintentsmetadataprocessor" | sort -u | head -100 || true
+          # Derleme hatalarını GitHub açıklaması olarak da yaz (log'a erişilemediğinde görülebilsin)
+          grep -E "^/.*:[0-9]+:[0-9]+: error: " build.log | sort -u | head -40 | \
+            sed -E "s#^$PWD/##; s#^([^:]+):([0-9]+):[0-9]+: error: (.*)#::error file=\1,line=\2::\3#" || true
+          grep -E "error:" build.log | grep -v "^/" | sort -u | head -10 | sed -E "s#^#::error title=Build::#" || true
           grep -q "BUILD SUCCEEDED" build.log
           test -d build/Debug-iphonesimulator/SporTakip.app/PlugIns/RestTimerWidgetExtension.appex \
             || { echo "::error title=Widget::Live Activity uzantısı uygulamaya gömülmedi"; exit 1; }

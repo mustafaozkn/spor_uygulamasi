@@ -15,6 +15,10 @@ Gereksinimler: **Xcode 16 veya üzeri**, iOS 17+ iPhone.
 5. İlk kurulumda telefonda: *Ayarlar → Genel → VPN ve Cihaz Yönetimi* → geliştirici sertifikasına güven.
    iOS 16+ için *Ayarlar → Gizlilik ve Güvenlik → Geliştirici Modu* açık olmalı.
 
+6. Proje iki hedef içerir: **SporTakip** (uygulama) ve **RestTimerWidgetExtension** (kilit ekranı
+   dinlenme sayacı). İkisinde de *Signing & Capabilities → Team* olarak aynı Apple ID'yi seç.
+   Bundle ID'yi değiştirdiysen uzantınınkini de `<uygulama-id>.RestTimerWidget` yap.
+
 > Ücretsiz Apple hesabıyla yüklenen uygulamalar 7 gün sonra yeniden imzalanmalıdır (Xcode'dan tekrar Run).
 > Veriler silinmez; yine de düzenli **yedek** almanı öneririm (Ayarlar → Yedek al).
 
@@ -33,12 +37,22 @@ Gereksinimler: **Xcode 16 veya üzeri**, iOS 17+ iPhone.
 - Ağırlık, tekrar, isteğe bağlı RIR; ısınma ve çalışma setleri ayrı
 - Set tamamlayınca dinlenme sayacı otomatik başlar (−15 / +15 / Atla), arka planda bildirim
 - Set ekleme/silme (kaydırarak), hareket sırasını değiştirme, alternatif hareketle değiştirme
-- Klavye üstünde hızlı ±2,5 kg / ±1 tekrar butonları, "Sonraki" ile alanlar arası geçiş
+- Klavye üstünde hızlı ± ağırlık (hareketin adımı veya kullanılabilir ağırlık listesi) / ±1 tekrar
+- Süre bazlı (plank vb.) ve taraf bazlı (sol/sağ) setler
+- İsteğe bağlı **set başlatma** (Ayarlar): set numarasına dokun → gerçek set, dinlenme ve geçiş süresi ölçülür
+- Tekrar/ağırlık asla kullanıcı yerine doldurulmaz; eksik alan gösterilir
+- Dinlenme sayacı uygulama kapatılıp açılsa da devam eder; kilit ekranında ve Dynamic Island'da **Live Activity**
+- Alternatif hareket seçildiğinde o ana kadar yapılan setler eski hareketin geçmişinde kalır
 - Başlangıç/bitiş saatleri; yarım kalan antrenmanı küçültüp sonra devam ettirme
 
 **Progressive overload**
-- Bütün çalışma setlerinde üst tekrar sınırına ulaşılınca ağırlık artırma önerisi — **"Uygula"ya basmadan uygulanmaz**
-- Ekipmana göre artış adımı (Ayarlar'dan değiştirilebilir)
+- Tekrar aralığı, hedef RIR, son performans ve son antrenmanların eğilimine göre **artır / koru / azalt**
+  önerisi ve "Neden?" gerekçeleri — **"Uygula"ya basmadan uygulanmaz**
+- Ekipmana göre artış adımı (Ayarlar, kg ve lb için ayrı); harekete özel adım ve **kullanılabilir ağırlık listesi**
+
+**Ekipman profili** (hareket menüsü → Ekipman ayarları)
+- Koltuk/makine ayarı (antrenman ekranında görünür), dambıl başına / toplam ağırlık
+- Ekipman ve form notları, harekete özel artış adımı, salondaki ağırlık kademeleri
 - Son kullanılan ağırlık yeni antrenmanda otomatik dolar
 - Dambıl / makine / barbell varyasyonları farklı `exercise_id` ile ayrı geçmişe sahip
 - Antrenman sonu özet: önceki antrenmana göre hacim/tekrar/ağırlık farkı ve yeni rekorlar
@@ -47,15 +61,21 @@ Gereksinimler: **Xcode 16 veya üzeri**, iOS 17+ iPhone.
 - Günlük / haftalık / aylık geçmiş ve özetleri; geçmiş antrenmanları düzenleme
 - Hareket bazlı grafik (en ağır set, tahmini 1RM, hacim, tekrar)
 - Kişisel rekorlar ve ağırlığa göre tekrar rekorları
-- Kas grubu başına haftalık çalışma seti, haftalık antrenman sayısı
-- Ortalama antrenman süresi ve set arası dinlenme süresi
-- Vücut ağırlığı ve bel çevresi takibi
+- Kas grubu başına haftalık **doğrudan ve dolaylı** set, haftalık antrenman sayısı
+- Planlanan / tamamlanan / atlanan set karşılaştırması
+- Antrenman süre dağılımı: ölçülen set, dinlenme ve geçiş süreleri; ölçülmeyen aralıklar ayrı gösterilir
+- Vücut ağırlığı (7 günlük hareketli ortalama) ve bel çevresi; haftalık / aylık değişim
+
+**Ev rutinleri**
+- Core, esneme, hareketlilik rutinleri (uygulama içinde oluşturma veya JSON `category: "home"`)
+- Süre ve tekrar bazlı hareketler; ana A-B-C rotasyonunu ve aktif programı etkilemez
 
 **Veri**
 - Cihazda kalıcı saklama (SwiftData), tamamen çevrimdışı
 - Tam yedek alma / geri yükleme (geri yükleme öncesi otomatik güvenlik kopyası)
 - ChatGPT için son N günün performans verisini dışa aktarma + hazır prompt
-- Açık / koyu / sistem teması
+- Açık / koyu / sistem teması, kg / lb birimi (veri her zaman kg saklanır)
+- Kaydetme hataları kullanıcıya bildirilir
 
 ## Mimari
 
@@ -64,7 +84,11 @@ SporTakip/
 ├── App/            Uygulama girişi, sekmeler
 ├── Core/           Saf Swift mantığı (UI ve veritabanından bağımsız, test edilebilir)
 │   ├── ProgramSchema.swift   JSON şeması, doğrulayıcı, export
-│   ├── Progression.swift     Progressive overload önerisi, karşılaştırma
+│   ├── Progression.swift     Karşılaştırma, rekor yardımcıları
+│   ├── ProgressionEngine.swift  Artır / koru / azalt karar motoru
+│   ├── Units.swift           kg/lb, kullanılabilir ağırlıklar
+│   ├── Analytics.swift       Süre dağılımı, hareketli ortalama, kas setleri, plan uyumu
+│   ├── ProgramDiff.swift     Program versiyonları arası fark
 │   ├── Rotation.swift        Sıralı rotasyon
 │   ├── Metrics.swift         Hacim, 1RM, rekorlar, biçimlendirme
 │   ├── BackupFormat.swift    Versiyonlu yedek ve performans export formatları
@@ -74,7 +98,12 @@ SporTakip/
 ├── Features/       Ekranlar (Home, Workout, History, Stats, Programs, Body, Settings)
 ├── Components/     Ortak UI parçaları
 └── Resources/      Varlıklar ve örnek program
+Shared/             Uygulama ve widget'ın ortak kodu (Live Activity tanımı)
+RestTimerWidget/    Kilit ekranı / Dynamic Island dinlenme sayacı (WidgetKit uzantısı)
 ```
+
+Yeni model alanlarının hepsi varsayılan değerli veya isteğe bağlıdır; SwiftData eski veritabanını
+otomatik (hafif) migrasyonla açar. Geliştirme planı: [`docs/DEVELOPMENT_PLAN.md`](docs/DEVELOPMENT_PLAN.md).
 
 Veri modeli üç katmanı birbirinden ayırır:
 
@@ -101,4 +130,12 @@ progresyon, rekorlar, yedek formatı) doğrular. macOS veya Linux'ta Swift ile:
 ./Tests/run_core_tests.sh
 ```
 
-Her push'ta GitHub Actions hem bu testleri hem de iOS Simulator derlemesini çalıştırır.
+Her push'ta GitHub Actions:
+
+1. Çekirdek birim testlerini çalıştırır,
+2. Uygulamayı (widget uzantısıyla) iOS Simulator için derler,
+3. **Migrasyon testi:** şema v1'li eski sürümü kurup gerçek veritabanına veri yazar, yeni sürümü
+   üzerine kurar ve verinin eksiksiz okunduğunu doğrular (`-SporTakipMigrationCheck`),
+4. **Entegrasyon testleri:** bellek içi veritabanında; hareket değişiminde ve program güncellemesinde
+   geçmişin korunması, otomatik doldurma yapılmaması, ev rutini izolasyonu, kg/lb, ekipman profili,
+   süre ölçümü, dinlenme sayacı kalıcılığı, yedek v2 ve dışa aktarım (`-SporTakipSmokeTest`).
