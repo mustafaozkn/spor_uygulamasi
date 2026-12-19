@@ -83,15 +83,12 @@ struct BackupService {
 
     private func replaceAll(with file: BackupFile) throws -> RestoreSummary {
         do {
-            try context.delete(model: SetEntry.self)
-            try context.delete(model: SessionExercise.self)
-            try context.delete(model: WorkoutSession.self)
-            try context.delete(model: TemplateExercise.self)
-            try context.delete(model: WorkoutDay.self)
-            try context.delete(model: ProgramVersion.self)
-            try context.delete(model: Program.self)
-            try context.delete(model: Exercise.self)
-            try context.delete(model: BodyMeasurement.self)
+            // Toplu silme (delete(model:)) ilişkilerde kısıt hatası verdiği için nesne
+            // bazında siliyoruz; alt kayıtlar cascade kuralıyla birlikte silinir.
+            for s in try context.fetch(FetchDescriptor<WorkoutSession>()) { context.delete(s) }
+            for p in try context.fetch(FetchDescriptor<Program>()) { context.delete(p) }
+            for e in try context.fetch(FetchDescriptor<Exercise>()) { context.delete(e) }
+            for m in try context.fetch(FetchDescriptor<BodyMeasurement>()) { context.delete(m) }
             // Silmeler kaydedilmeden yeni kayıtlar eklenirse unique alanlar çakışabilir
             try context.save()
         } catch {
