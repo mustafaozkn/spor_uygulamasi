@@ -1,0 +1,302 @@
+{
+  "schema_version": "1.0",
+  "program_id": "full_body_abc",
+  "program_version": 1,
+  "name": "Full Body A-B-C",
+  "description": "Kas kazanımı, yağ kaybı ve sağlıklı yaşam",
+  "days_per_week": {
+    "min": 2,
+    "max": 3
+  },
+  "rotation": "sequential",
+  "weight_unit": "kg",
+  "exercise_library": [
+    {
+      "exercise_id": "dumbbell_bench_press",
+      "name": "Dumbbell Bench Press",
+      "muscle_group": "Chest",
+      "equipment": "dumbbell"
+    },
+    {
+      "exercise_id": "assisted_pull_up_machine",
+      "name": "Assisted Pull-up (Machine)",
+      "muscle_group": "Back",
+      "equipment": "machine"
+    },
+    {
+      "exercise_id": "machine_incline_chest_press",
+      "name": "Incline Chest Press (Machine)",
+      "muscle_group": "Chest",
+      "equipment": "machine"
+    },
+    {
+      "exercise_id": "dumbbell_shoulder_press",
+      "name": "Dumbbell Shoulder Press",
+      "muscle_group": "Shoulders",
+      "equipment": "dumbbell"
+    },
+    {
+      "exercise_id": "dumbbell_one_arm_row",
+      "name": "One-Arm Dumbbell Row",
+      "muscle_group": "Back",
+      "equipment": "dumbbell"
+    },
+    {
+      "exercise_id": "cable_lateral_raise",
+      "name": "Cable Lateral Raise",
+      "muscle_group": "Shoulders",
+      "equipment": "cable"
+    },
+    {
+      "exercise_id": "lying_leg_curl",
+      "name": "Lying Leg Curl",
+      "muscle_group": "Hamstrings",
+      "equipment": "machine"
+    }
+  ],
+  "workouts": [
+    {
+      "id": "A",
+      "name": "Antrenman A",
+      "exercises": [
+        {
+          "exercise_id": "leg_press",
+          "name": "Leg Press",
+          "sets": 3,
+          "warmup_sets": 1,
+          "reps_min": 10,
+          "reps_max": 12,
+          "rest_seconds": 120,
+          "target_rir": 2,
+          "muscle_group": "Quadriceps",
+          "equipment": "machine"
+        },
+        {
+          "exercise_id": "machine_chest_press",
+          "name": "Chest Press (Machine)",
+          "sets": 3,
+          "reps_min": 8,
+          "reps_max": 12,
+          "rest_seconds": 120,
+          "target_rir": 2,
+          "muscle_group": "Chest",
+          "equipment": "machine",
+          "alternatives": [
+            "dumbbell_bench_press"
+          ]
+        },
+        {
+          "exercise_id": "seated_cable_row",
+          "name": "Seated Cable Row",
+          "sets": 3,
+          "reps_min": 8,
+          "reps_max": 12,
+          "rest_seconds": 120,
+          "target_rir": 2,
+          "muscle_group": "Back",
+          "equipment": "cable"
+        },
+        {
+          "exercise_id": "seated_leg_curl",
+          "name": "Seated Leg Curl",
+          "sets": 2,
+          "reps_min": 10,
+          "reps_max": 15,
+          "rest_seconds": 90,
+          "target_rir": 2,
+          "muscle_group": "Hamstrings",
+          "equipment": "machine",
+          "alternatives": [
+            "lying_leg_curl"
+          ]
+        },
+        {
+          "exercise_id": "dumbbell_lateral_raise",
+          "name": "Lateral Raise",
+          "sets": 2,
+          "reps_min": 12,
+          "reps_max": 15,
+          "rest_seconds": 60,
+          "target_rir": 2,
+          "muscle_group": "Shoulders",
+          "equipment": "dumbbell",
+          "alternatives": [
+            "cable_lateral_raise"
+          ]
+        },
+        {
+          "exercise_id": "triceps_pushdown",
+          "name": "Triceps Pushdown",
+          "sets": 2,
+          "reps_min": 10,
+          "reps_max": 15,
+          "rest_seconds": 60,
+          "target_rir": 2,
+          "muscle_group": "Triceps",
+          "equipment": "cable"
+        }
+      ]
+    },
+    {
+      "id": "B",
+      "name": "Antrenman B",
+      "exercises": [
+        {
+          "exercise_id": "dumbbell_romanian_deadlift",
+          "name": "Romanian Deadlift (Dumbbell)",
+          "sets": 3,
+          "warmup_sets": 1,
+          "reps_min": 8,
+          "reps_max": 12,
+          "rest_seconds": 120,
+          "target_rir": 2,
+          "muscle_group": "Hamstrings",
+          "equipment": "dumbbell"
+        },
+        {
+          "exercise_id": "lat_pulldown",
+          "name": "Lat Pulldown",
+          "sets": 3,
+          "reps_min": 8,
+          "reps_max": 12,
+          "rest_seconds": 120,
+          "target_rir": 2,
+          "muscle_group": "Back",
+          "equipment": "cable",
+          "alternatives": [
+            "assisted_pull_up_machine"
+          ]
+        },
+        {
+          "exercise_id": "dumbbell_incline_press",
+          "name": "Incline Dumbbell Press",
+          "sets": 3,
+          "reps_min": 8,
+          "reps_max": 12,
+          "rest_seconds": 120,
+          "target_rir": 2,
+          "muscle_group": "Chest",
+          "equipment": "dumbbell",
+          "alternatives": [
+            "machine_incline_chest_press"
+          ]
+        },
+        {
+          "exercise_id": "leg_extension",
+          "name": "Leg Extension",
+          "sets": 2,
+          "reps_min": 12,
+          "reps_max": 15,
+          "rest_seconds": 90,
+          "target_rir": 2,
+          "muscle_group": "Quadriceps",
+          "equipment": "machine"
+        },
+        {
+          "exercise_id": "cable_face_pull",
+          "name": "Face Pull",
+          "sets": 2,
+          "reps_min": 12,
+          "reps_max": 15,
+          "rest_seconds": 60,
+          "target_rir": 2,
+          "muscle_group": "Rear Delts",
+          "equipment": "cable"
+        },
+        {
+          "exercise_id": "dumbbell_biceps_curl",
+          "name": "Dumbbell Biceps Curl",
+          "sets": 2,
+          "reps_min": 10,
+          "reps_max": 15,
+          "rest_seconds": 60,
+          "target_rir": 2,
+          "muscle_group": "Biceps",
+          "equipment": "dumbbell"
+        }
+      ]
+    },
+    {
+      "id": "C",
+      "name": "Antrenman C",
+      "exercises": [
+        {
+          "exercise_id": "dumbbell_goblet_squat",
+          "name": "Goblet Squat",
+          "sets": 3,
+          "warmup_sets": 1,
+          "reps_min": 8,
+          "reps_max": 12,
+          "rest_seconds": 120,
+          "target_rir": 2,
+          "muscle_group": "Quadriceps",
+          "equipment": "dumbbell",
+          "alternatives": [
+            "leg_press"
+          ]
+        },
+        {
+          "exercise_id": "machine_shoulder_press",
+          "name": "Shoulder Press (Machine)",
+          "sets": 3,
+          "reps_min": 8,
+          "reps_max": 12,
+          "rest_seconds": 120,
+          "target_rir": 2,
+          "muscle_group": "Shoulders",
+          "equipment": "machine",
+          "alternatives": [
+            "dumbbell_shoulder_press"
+          ]
+        },
+        {
+          "exercise_id": "machine_chest_supported_row",
+          "name": "Chest Supported Row (Machine)",
+          "sets": 3,
+          "reps_min": 8,
+          "reps_max": 12,
+          "rest_seconds": 120,
+          "target_rir": 2,
+          "muscle_group": "Back",
+          "equipment": "machine",
+          "alternatives": [
+            "dumbbell_one_arm_row"
+          ]
+        },
+        {
+          "exercise_id": "machine_hip_thrust",
+          "name": "Hip Thrust (Machine)",
+          "sets": 2,
+          "reps_min": 10,
+          "reps_max": 12,
+          "rest_seconds": 90,
+          "target_rir": 2,
+          "muscle_group": "Glutes",
+          "equipment": "machine"
+        },
+        {
+          "exercise_id": "cable_overhead_triceps_extension",
+          "name": "Overhead Triceps Extension (Cable)",
+          "sets": 2,
+          "reps_min": 10,
+          "reps_max": 15,
+          "rest_seconds": 60,
+          "target_rir": 2,
+          "muscle_group": "Triceps",
+          "equipment": "cable"
+        },
+        {
+          "exercise_id": "dumbbell_hammer_curl",
+          "name": "Hammer Curl",
+          "sets": 2,
+          "reps_min": 10,
+          "reps_max": 15,
+          "rest_seconds": 60,
+          "target_rir": 2,
+          "muscle_group": "Biceps",
+          "equipment": "dumbbell"
+        }
+      ]
+    }
+  ]
+}

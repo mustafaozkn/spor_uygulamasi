@@ -1,0 +1,293 @@
+import SwiftData
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// JSON program import: yapıştır / dosya seç → doğrula → ön izleme → kaydet.
+struct ImportProgramView: View {
+    /// Belirli bir programı güncellemek için açıldıysa hedef program
+    var target: Program?
+
+    @Environment(\.modelContext) private var context
+    @Environment(\.dismiss) private var dismiss
+    @Query(sort: \Program.updatedAt, order: .reverse) private var programs: [Program]
+
+    @State private var text = ""
+    @State private var result: ValidationResult?
+    @State private var showFilePicker = false
+    @State private var fileError: String?
+    @State private var saveError: String?
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let result, let draft = result.draft {
+                    ImportPreviewView(draft: draft, warnings: result.warnings, sourceJSON: text, target: target,
+                                      programs: programs, saveError: $saveError) {
+                        dismiss()
+                    } onBack: {
+                        self.result = nil
+                    }
+                } else {
+                    inputForm
+                }
+            }
+            .navigationTitle(target == nil ? "Program içe aktar" : "Programı güncelle")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Vazgeç") { dismiss() } } }
+            .fileImporter(isPresented: $showFilePicker, allowedContentTypes: [.json, .plainText, .text]) { res in
+                switch res {
+                case .success(let url):
+                    do {
+                        let data = try FileReader.read(url)
+                        text = String(decoding: data, as: UTF8.self)
+                        validate()
+                    } catch {
+                        fileError = "Dosya okunamadı: \(error.localizedDescription)"
+                    }
+                case .failure(let e):
+                    fileError = e.localizedDescription
+                }
+            }
+            .alert("Dosya hatası", isPresented: Binding(get: { fileError != nil }, set: { if !$0 { fileError = nil } })) {
+                Button("Tamam", role: .cancel) {}
+            } message: { Text(fileError ?? "") }
+        }
+    }
+
+    private var inputForm: some View {
+        Form {
+            if let target {
+                Section {
+                    Label("\(target.name) güncellenecek. Eski versiyon arşivlenir, geçmiş antrenmanlar korunur.", systemImage: "info.circle")
+                        .font(.footnote)
+                }
+            }
+            Section {
+                HStack(spacing: 10) {
+                    Button {
+                        if let s = UIPasteboard.general.string { text = s; validate() }
+                    } label: { Label("Panodan yapıştır", systemImage: "doc.on.clipboard") }
+                        .buttonStyle(.secondary)
+                    Button { showFilePicker = true } label: { Label("Dosya seç", systemImage: "folder") }
+                        .buttonStyle(.secondary)
+                }
+                .listRowInsets(EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8))
+            }
+            Section("JSON metni") {
+                TextEditor(text: $text)
+                    .font(.system(.caption, design: .monospaced))
+                    .frame(minHeight: 220)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+            }
+            if let result, !result.errors.isEmpty {
+                Section {
+                    ForEach(result.errors) { issue in
+                        VStack(alignment: .leading, spacing: 2) {
+                            if !issue.path.isEmpty {
+                                Text(issue.path).font(.caption.monospaced()).foregroundStyle(.secondary)
+                            }
+                            Text(issue.message).font(.subheadline)
+                        }
+                    }
+                } header: {
+                    Label("\(result.errors.count) hata bulundu", systemImage: "xmark.octagon.fill").foregroundStyle(.red)
+                } footer: {
+                    Text("Hiçbir veri değiştirilmedi. Hataları düzeltip tekrar doğrulayın.")
+                }
+            }
+            Section {
+                Button("Doğrula ve ön izle") { validate() }
+                    .buttonStyle(.primary)
+                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+            }
+        }
+    }
+
+    private func validate() {
+        result = ProgramSchema.validate(text: text)
+        if result?.isValid == true { text = ProgramSchema.extractJSONText(text) }
+    }
+}
+
+struct ImportPreviewView: View {
+    var draft: ProgramDraft
+    var warnings: [ValidationIssue]
+    var sourceJSON: String
+    var target: Program?
+    var programs: [Program]
+    @Binding var saveError: String?
+    var onSaved: () -> Void
+    var onBack: () -> Void
+
+    @Environment(\.modelContext) private var context
+    @State private var mode: ImportMode = .createNew
+    @State private var activate = true
+    @State private var links: [ExerciseLinkInfo] = []
+    @State private var showWarnings = false
+
+    private var sameIdProgram: Program? { programs.first { $0.programId == draft.programId } }
+    private var updatable: [Program] { programs }
+
+    var body: some View {
+        Form {
+            Section {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(draft.name).font(.title2.weight(.bold))
+                    if !draft.description.isEmpty { Text(draft.description).font(.subheadline).foregroundStyle(.secondary) }
+                    HStack(spacing: 6) {
+                        Pill(text: draft.programId, color: .secondary)
+                        Pill(text: "v\(draft.programVersion)")
+                        Pill(text: "\(draft.workouts.count) gün · \(draft.totalExerciseCount) hareket", color: .secondary)
+                    }
+                }
+            }
+
+            Section("Kaydetme şekli") {
+                Picker("Kaydet", selection: $mode) {
+                    Text("Yeni program olarak").tag(ImportMode.createNew)
+                    ForEach(updatable) { p in
+                        Text("Güncelle: \(p.name)").tag(ImportMode.update(programUID: p.uid))
+                    }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+                modeExplanation
+                Toggle("Aktif program yap", isOn: $activate)
+            }
+
+            if !warnings.isEmpty {
+                Section {
+                    DisclosureGroup(isExpanded: $showWarnings) {
+                        ForEach(warnings) { w in
+                            VStack(alignment: .leading, spacing: 2) {
+                                if !w.path.isEmpty { Text(w.path).font(.caption.monospaced()).foregroundStyle(.secondary) }
+                                Text(w.message).font(.footnote)
+                            }
+                        }
+                    } label: {
+                        Label("\(warnings.count) uyarı", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    }
+                }
+            }
+
+            ForEach(draft.workouts) { w in
+                Section {
+                    ForEach(Array(w.exercises.enumerated()), id: \.element.id) { idx, e in
+                        HStack(alignment: .top, spacing: 10) {
+                            Text("\(idx + 1)").font(.caption.weight(.bold)).foregroundStyle(.secondary).frame(width: 18)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(e.name).font(.subheadline.weight(.semibold))
+                                Text(detailLine(e)).font(.caption).foregroundStyle(.secondary)
+                                if !e.alternatives.isEmpty {
+                                    Text("Alternatif: \(e.alternatives.joined(separator: ", "))").font(.caption2).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                } header: {
+                    Text("\(w.id) · \(w.name)")
+                }
+            }
+
+            Section {
+                ForEach(links) { link in
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text(link.definition.name).font(.subheadline)
+                            Spacer()
+                            status(link.status)
+                        }
+                        Text(link.definition.exerciseId).font(.caption.monospaced()).foregroundStyle(.secondary)
+                        if case let .nameCollision(existingId, existingName) = link.status {
+                            Text("Aynı isimde mevcut hareket: \(existingName) (\(existingId)). Kimlikler farklı olduğu için geçmişleri ayrı tutulacak.")
+                                .font(.caption2).foregroundStyle(.orange)
+                        }
+                    }
+                }
+            } header: {
+                Text("Hareket eşleştirme (exercise_id)")
+            } footer: {
+                Text("Eşleştirme yalnızca exercise_id ile yapılır. Aynı exercise_id daha önce kullanıldıysa bu hareket geçmiş kayıtlarla ilişkilendirilir.")
+            }
+
+            Section {
+                Button(action: save) { Label("Kaydet", systemImage: "checkmark") }
+                    .buttonStyle(.primary)
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+                Button("Geri dön ve düzenle", action: onBack)
+                    .frame(maxWidth: .infinity)
+            }
+        }
+        .onAppear {
+            links = ProgramImporter(context: context).linkInfo(for: draft)
+            if let target { mode = .update(programUID: target.uid) }
+            else if let same = sameIdProgram { mode = .update(programUID: same.uid) }
+        }
+        .alert("Kaydedilemedi", isPresented: Binding(get: { saveError != nil }, set: { if !$0 { saveError = nil } })) {
+            Button("Tamam", role: .cancel) {}
+        } message: { Text(saveError ?? "") }
+    }
+
+    @ViewBuilder
+    private var modeExplanation: some View {
+        switch mode {
+        case .createNew:
+            if sameIdProgram != nil {
+                Label("\"\(draft.programId)\" kimlikli bir program zaten var. Yeni program farklı bir kimlikle kaydedilecek.", systemImage: "info.circle")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        case .update(let uid):
+            if let p = programs.first(where: { $0.uid == uid }) {
+                updateExplanation(p)
+            }
+        }
+    }
+
+    private func updateExplanation(_ p: Program) -> some View {
+        let current = p.currentVersion?.declaredVersion ?? 0
+        return VStack(alignment: .leading, spacing: 4) {
+            Label("Mevcut v\(current) arşivlenecek, v\(draft.programVersion) aktif olacak. Geçmiş antrenmanlar silinmez.", systemImage: "archivebox")
+                .font(.caption).foregroundStyle(.secondary)
+            if draft.programVersion <= current {
+                Label("program_version (\(draft.programVersion)) mevcut versiyondan (\(current)) büyük değil. Yine de yeni versiyon olarak kaydedilecek.", systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(.orange)
+            }
+            if p.programId != draft.programId {
+                Label("program_id farklı (\(p.programId) ≠ \(draft.programId)). Mevcut kimlik korunacak.", systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(.orange)
+            }
+        }
+    }
+
+    private func status(_ s: ExerciseLinkInfo.Status) -> some View {
+        switch s {
+        case .new: return Pill(text: "Yeni", color: .blue)
+        case .linked(_, let sessions): return Pill(text: sessions > 0 ? "Geçmiş: \(sessions)" : "Mevcut", color: .green)
+        case .nameCollision: return Pill(text: "Yeni (isim benzer)", color: .orange)
+        }
+    }
+
+    private func detailLine(_ e: DraftExercise) -> String {
+        var parts = ["\(e.sets) × \(e.repsText)"]
+        if e.warmupSets > 0 { parts.append("+\(e.warmupSets) ısınma") }
+        parts.append("\(e.restSeconds) sn")
+        if let r = e.targetRIR { parts.append("RIR \(WeightFormat.string(r))") }
+        if !e.muscleGroup.isEmpty { parts.append(MuscleNames.display(e.muscleGroup)) }
+        parts.append(e.equipment.displayName)
+        return parts.joined(separator: " · ")
+    }
+
+    private func save() {
+        do {
+            try ProgramImporter(context: context).apply(draft: draft, sourceJSON: sourceJSON, mode: mode, activate: activate)
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            onSaved()
+        } catch {
+            saveError = error.localizedDescription
+        }
+    }
+}

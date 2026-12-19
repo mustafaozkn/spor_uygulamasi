@@ -1,0 +1,172 @@
+import SwiftData
+import SwiftUI
+
+enum HistoryGrouping: String, CaseIterable, Identifiable {
+    case day, week, month
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .day: return "Gün"
+        case .week: return "Hafta"
+        case .month: return "Ay"
+        }
+    }
+}
+
+struct HistoryView: View {
+    @Environment(\.modelContext) private var context
+    @Query(sort: \WorkoutSession.startedAt, order: .reverse) private var sessions: [WorkoutSession]
+    @State private var grouping: HistoryGrouping = .week
+    @State private var toDelete: WorkoutSession?
+
+    private struct HistoryGroup: Identifiable {
+        var id: Date
+        var title: String
+        var sessions: [WorkoutSession]
+    }
+
+    private var groups: [HistoryGroup] {
+        let cal = CalendarHelper.calendar
+        let finished = sessions.filter(\.isFinished)
+        let dict = Dictionary(grouping: finished) { s -> Date in
+            switch grouping {
+            case .day: return cal.startOfDay(for: s.startedAt)
+            case .week: return CalendarHelper.startOfWeek(s.startedAt)
+            case .month: return CalendarHelper.startOfMonth(s.startedAt)
+            }
+        }
+        return dict.keys.sorted(by: >).map { key in
+            let title: String
+            switch grouping {
+            case .day: title = Fmt.day(key)
+            case .week: title = Fmt.week(key)
+            case .month: title = Fmt.month(key)
+            }
+            return HistoryGroup(id: key, title: title, sessions: dict[key]!.sorted { $0.startedAt > $1.startedAt })
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Picker("Gruplama", selection: $grouping) {
+                        ForEach(HistoryGrouping.allCases) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets())
+                }
+                if groups.isEmpty {
+                    EmptyStateView(systemImage: "calendar", title: "Henüz antrenman yok", message: "Tamamladığın antrenmanlar burada görünecek.")
+                        .listRowBackground(Color.clear)
+                }
+                ForEach(groups) { g in
+                    Section {
+                        if grouping != .day { summaryRow(g.sessions) }
+                        ForEach(g.sessions) { s in
+                            NavigationLink(value: s) { row(s) }
+                                .swipeActions {
+                                    Button(role: .destructive) { toDelete = s } label: { Label("Sil", systemImage: "trash") }
+                                }
+                        }
+                    } header: {
+                        Text(g.title)
+                    }
+                }
+            }
+            .navigationTitle("Geçmiş")
+            .navigationDestination(for: WorkoutSession.self) { SessionDetailView(session: $0) }
+            .alert("Antrenman silinsin mi?", isPresented: Binding(get: { toDelete != nil }, set: { if !$0 { toDelete = nil } })) {
+                Button("Sil", role: .destructive) {
+                    if let s = toDelete { context.delete(s); try? context.save() }
+                    toDelete = nil
+                }
+                Button("Vazgeç", role: .cancel) { toDelete = nil }
+            } message: { Text("Bu antrenmanın bütün set kayıtları kalıcı olarak silinir.") }
+        }
+    }
+
+    private func summaryRow(_ list: [WorkoutSession]) -> some View {
+        let sets = list.reduce(0) { $0 + $1.completedWorkingSets.count }
+        let reps = list.reduce(0) { $0 + $1.totalReps }
+        let volume = list.reduce(0) { $0 + $1.totalVolume }
+        let avgDuration = list.isEmpty ? 0 : list.reduce(0) { $0 + $1.duration } / Double(list.count)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                StatTile(title: "Antrenman", value: "\(list.count)")
+                StatTile(title: "Set", value: "\(sets)")
+                StatTile(title: "Tekrar", value: "\(reps)")
+                StatTile(title: "Hacim", value: WeightFormat.volume(volume))
+            }
+            Text("Ortalama süre: \(Metrics.durationText(avgDuration))").font(.caption).foregroundStyle(.secondary)
+        }
+        .listRowInsets(EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8))
+    }
+
+    private func row(_ s: WorkoutSession) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(s.dayName).font(.headline)
+                Spacer()
+                Text(Fmt.short(s.startedAt)).font(.subheadline).foregroundStyle(.secondary)
+            }
+            Text("\(Fmt.time(s.startedAt))–\(s.endedAt.map(Fmt.time) ?? "") · \(Metrics.durationText(s.duration)) · \(s.completedWorkingSets.count) set · \(WeightFormat.volume(s.totalVolume))")
+                .font(.caption).foregroundStyle(.secondary)
+            Text(s.sortedExercises.map(\.name).joined(separator: ", "))
+                .font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+struct SessionDetailView: View {
+    @Bindable var session: WorkoutSession
+    @State private var editing = false
+
+    var body: some View {
+        List {
+            Section {
+                LabeledContent("Tarih", value: Fmt.day(session.startedAt))
+                LabeledContent("Saat", value: "\(Fmt.time(session.startedAt)) – \(session.endedAt.map(Fmt.time) ?? "devam ediyor")")
+                LabeledContent("Süre", value: Metrics.durationText(session.duration))
+                if let rest = session.averageRest { LabeledContent("Ort. dinlenme", value: Metrics.durationText(rest)) }
+                LabeledContent("Çalışma seti", value: "\(session.completedWorkingSets.count)")
+                LabeledContent("Toplam tekrar", value: "\(session.totalReps)")
+                LabeledContent("Hacim", value: WeightFormat.volume(session.totalVolume))
+                if !session.programName.isEmpty {
+                    LabeledContent("Program", value: "\(session.programName)\(session.programVersion.map { " (v\($0))" } ?? "")")
+                }
+            }
+            ForEach(session.sortedExercises) { se in
+                Section {
+                    ForEach(se.sortedSets.filter(\.isCompleted)) { set in
+                        HStack {
+                            Text(set.kind == .warmup ? "Isınma" : "Set").foregroundStyle(set.kind == .warmup ? .orange : .secondary)
+                                .frame(width: 60, alignment: .leading)
+                            Text(Fmt.setText(set)).monospacedDigit()
+                            Spacer()
+                            if let r = Fmt.rir(set.rir) { Text(r).font(.caption).foregroundStyle(.secondary) }
+                        }
+                    }
+                } header: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(se.name).font(.headline).foregroundStyle(.primary)
+                        Text("Hedef \(se.plannedSets) × \(se.repsText)").font(.caption)
+                    }
+                    .textCase(nil)
+                }
+            }
+            if !session.notes.isEmpty {
+                Section("Not") { Text(session.notes) }
+            }
+        }
+        .navigationTitle(session.dayName)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                NavigationLink { WorkoutSessionView(session: session, isLive: false) } label: { Text("Düzenle") }
+            }
+        }
+    }
+}
