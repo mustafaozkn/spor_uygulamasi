@@ -11,13 +11,21 @@ enum RestLiveActivity {
         guard AppSettings.liveActivities, ActivityAuthorizationInfo().areActivitiesEnabled else { return }
         let state = RestActivityAttributes.ContentState(startDate: start, endDate: end, label: label)
         Task {
-            // Tek bir sayaç: önceki aktiviteler kapatılır
-            for a in Activity<RestActivityAttributes>.activities where a.activityState == .active {
-                await a.update(ActivityContent(state: state, staleDate: end))
-                return
+            // Tek bir sayaç: ilk aktif aktivite güncellenir, kalan her şey (bitmiş "Dinlenme bitti"
+            // kartları, eski/stale olanlar) hemen kaldırılır; kilit ekranında üst üste binmez.
+            var reused = false
+            for a in Activity<RestActivityAttributes>.activities {
+                if !reused && a.activityState == .active {
+                    await a.update(ActivityContent(state: state, staleDate: end))
+                    reused = true
+                } else {
+                    await a.end(nil, dismissalPolicy: .immediate)
+                }
             }
-            _ = try? Activity.request(attributes: RestActivityAttributes(),
-                                      content: ActivityContent(state: state, staleDate: end))
+            if !reused {
+                _ = try? Activity.request(attributes: RestActivityAttributes(),
+                                          content: ActivityContent(state: state, staleDate: end))
+            }
         }
         #endif
     }

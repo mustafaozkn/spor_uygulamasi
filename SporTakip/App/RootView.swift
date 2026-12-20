@@ -9,6 +9,7 @@ struct RootView: View {
     @Environment(\.modelContext) private var context
     @State private var saveErrors = SaveErrorCenter.shared
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(RestTimer.self) private var restTimer
     @State private var demoOverlay: DemoScreen?
     @State private var demoSession: WorkoutSession?
 
@@ -39,7 +40,10 @@ struct RootView: View {
         }
         .onChange(of: scenePhase) { _, phase in
             // Uygulama açıldığında Apple Health (izin verildiyse) son 14 gün için yenilenir
-            if phase == .active { Task { await HealthKitService.shared.sync(context: context, days: 14) } }
+            if phase == .active {
+                restTimer.appBecameActive()
+                Task { await HealthKitService.shared.sync(context: context, days: 14) }
+            }
         }
         .sheet(item: $demoOverlay) { screen in demoView(screen) }
         .fullScreenCover(item: $demoSession) { s in

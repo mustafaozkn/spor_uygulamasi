@@ -77,7 +77,7 @@ final class RestTimer {
         justFinished = false
         persist()
         if sideEffects {
-            UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [notificationId])
+            clearNotifications()
             RestLiveActivity.end()
         }
     }
@@ -146,9 +146,24 @@ final class RestTimer {
         }
     }
 
-    private func scheduleNotification(at date: Date) {
+    /// Bekleyen ve bildirim merkezinde/kilit ekranında duran eski "Dinlenme bitti" bildirimlerini kaldırır.
+    func clearNotifications() {
         let center = UNUserNotificationCenter.current()
         center.removePendingNotificationRequests(withIdentifiers: [notificationId])
+        center.removeDeliveredNotifications(withIdentifiers: [notificationId])
+    }
+
+    /// Uygulama öne gelince: süren sayaç yoksa kilit ekranındaki eski bildirim ve Live Activity'leri temizle.
+    func appBecameActive() {
+        guard sideEffects else { return }
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [notificationId])
+        if endDate == nil { RestLiveActivity.end() }
+    }
+
+    private func scheduleNotification(at date: Date) {
+        let center = UNUserNotificationCenter.current()
+        // Yeni dinlenme başlarken önceki bildirimler gider; kilit ekranında yalnızca sonuncusu kalır
+        clearNotifications()
         guard AppSettings.restNotifications else { return }
         if !notificationsRequested {
             notificationsRequested = true
@@ -158,6 +173,7 @@ final class RestTimer {
         content.title = "Dinlenme bitti"
         content.body = label.isEmpty ? "Sıradaki sete geç." : "Sıradaki set: \(label)"
         content.sound = .default
+        content.threadIdentifier = "rest-timer"
         let interval = max(1, date.timeIntervalSinceNow)
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: interval, repeats: false)
         center.add(UNNotificationRequest(identifier: notificationId, content: content, trigger: trigger))
