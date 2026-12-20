@@ -196,6 +196,10 @@ struct StepEntrySheet: View {
     @State private var minutes = 20
     @State private var intensity: Intensity = .moderate
     @State private var note: String
+    @State private var category: ManualStepCategory
+    @State private var hasTime: Bool
+    @State private var startTime: Date
+    @State private var timedMinutes: Int
 
     init(day: Date, mode: Mode, editing: ManualStepEntry?) {
         self.day = day
@@ -203,7 +207,14 @@ struct StepEntrySheet: View {
         _mode = State(initialValue: mode)
         _stepsText = State(initialValue: editing.map { String($0.steps) } ?? "")
         _note = State(initialValue: editing?.note ?? "")
+        _category = State(initialValue: editing?.category ?? .movement)
+        _hasTime = State(initialValue: editing?.startTime != nil)
+        _startTime = State(initialValue: editing?.startTime ?? .now)
+        _timedMinutes = State(initialValue: editing?.minutes ?? 20)
     }
+
+    /// Saat girildiğinde aralığın süresi: süreden eklemede yürüme süresi, aksi halde kullanıcının girdiği süre
+    private var windowMinutes: Int { mode == .duration && editing == nil ? minutes : timedMinutes }
 
     private var steps: Int {
         mode == .duration && editing == nil
@@ -240,6 +251,27 @@ struct StepEntrySheet: View {
                     }
                 }
                 Section {
+                    Picker("Sınıf", selection: $category) {
+                        ForEach(ManualStepCategory.allCases) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                } header: {
+                    Text("Bu adımlar ne?")
+                } footer: {
+                    Text(category.explanation)
+                }
+                Section {
+                    Toggle("Saatini biliyorum", isOn: $hasTime)
+                    if hasTime {
+                        DatePicker("Başlangıç", selection: $startTime, displayedComponents: .hourAndMinute)
+                        if !(mode == .duration && editing == nil) {
+                            Stepper("Süre: \(timedMinutes) dk", value: $timedMinutes, in: 5...300, step: 5)
+                        }
+                    }
+                } footer: {
+                    Text("Saat girersen Apple Health antrenmanları ve aynı saatteki aktivitelerle karşılaştırılır; çakışan kısım iki kez sayılmaz.")
+                }
+                Section {
                     TextField("Not (ör. telefonsuz yürüyüş)", text: $note)
                 } footer: {
                     Text("Yalnızca telefonun/saatin kaydetmediği hareketi gir. Değer tahmini olarak etiketlenir ve Apple Health'e yazılmaz.")
@@ -267,12 +299,17 @@ struct StepEntrySheet: View {
 
     private func save() {
         let service = ActivityService(context: context)
+        let time: Date? = hasTime ? startTime : nil
         if let e = editing {
-            service.updateSteps(e, steps: steps, note: note)
+            // Süreden girilen kaydın süresi korunur; saatsiz özel kayıtta süre temizlenir
+            let newMinutes: Int?? = hasTime ? .some(timedMinutes) : (e.source == .duration ? Optional<Int?>.none : .some(nil))
+            let newTime: Date?? = .some(time)
+            service.updateSteps(e, steps: steps, note: note, category: category, startTime: newTime, minutes: newMinutes)
         } else if mode == .duration {
-            service.addSteps(steps, on: day, source: .duration, minutes: minutes, note: note)
+            service.addSteps(steps, on: day, source: .duration, minutes: minutes, note: note, category: category, startTime: time)
         } else {
-            service.addSteps(steps, on: day, source: .custom, note: note)
+            service.addSteps(steps, on: day, source: .custom, minutes: hasTime ? windowMinutes : nil, note: note,
+                             category: category, startTime: time)
         }
         dismiss()
     }

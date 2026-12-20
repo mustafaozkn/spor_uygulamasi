@@ -46,18 +46,24 @@ struct ActivityService {
     // MARK: Manuel adımlar
 
     @discardableResult
-    func addSteps(_ steps: Int, on day: Date, source: ManualStepSource, minutes: Int? = nil, note: String = "") -> ManualStepEntry? {
+    func addSteps(_ steps: Int, on day: Date, source: ManualStepSource, minutes: Int? = nil, note: String = "",
+                  category: ManualStepCategory = .movement, startTime: Date? = nil) -> ManualStepEntry? {
         guard steps > 0 else { return nil }
-        let e = ManualStepEntry(date: Self.anchor(day), steps: steps, source: source, minutes: minutes, note: note)
+        let e = ManualStepEntry(date: Self.anchor(day), steps: steps, source: source, minutes: minutes, note: note,
+                                category: category, startTime: startTime.map { Self.time($0, on: day) })
         context.insert(e)
         Persistence.save(context, "Manuel adım")
         return e
     }
 
-    func updateSteps(_ e: ManualStepEntry, steps: Int, note: String) {
+    func updateSteps(_ e: ManualStepEntry, steps: Int, note: String, category: ManualStepCategory? = nil,
+                     startTime: Date?? = nil, minutes: Int?? = nil) {
         guard steps > 0 else { deleteSteps(e); return }
         e.steps = steps
         e.note = note
+        if let category { e.category = category }
+        if let startTime { e.startTime = startTime.map { Self.time($0, on: e.date) } }
+        if let minutes { e.minutes = minutes }
         Persistence.save(context, "Manuel adım")
     }
 
@@ -125,6 +131,12 @@ struct ActivityService {
     /// Saat bilinmeyen kayıtlar günün ortasına (12:00) yazılır → saat dilimi kaymalarında gün değişmez.
     static func anchor(_ day: Date) -> Date {
         ActivityDay.calendar.date(bySettingHour: 12, minute: 0, second: 0, of: ActivityDay.start(day)) ?? day
+    }
+
+    /// `time`'ın saat/dakikasını `day` gününe taşır
+    static func time(_ time: Date, on day: Date) -> Date {
+        let c = ActivityDay.calendar.dateComponents([.hour, .minute], from: time)
+        return ActivityDay.calendar.date(bySettingHour: c.hour ?? 12, minute: c.minute ?? 0, second: 0, of: ActivityDay.start(day)) ?? time
     }
 
     // MARK: SporTakip antrenmanları → aktivite kaydı

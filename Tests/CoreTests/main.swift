@@ -80,6 +80,7 @@ runEnergyTests()
 runIllustrationTests()
 runWeeklyReportTests()
 runCatalogTests()
+runEnergyFixTests()
 
 // Örnek program dosyası geçerli olmalı
 let samplePath = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "SporTakip/Resources/sample_program.json"

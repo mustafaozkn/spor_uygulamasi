@@ -72,6 +72,7 @@ final class HealthKitService {
                 row.hkSleepHours = v.sleepHours
                 row.hkBodyWeight = v.bodyWeight
                 row.hkWorkouts = v.workouts
+                row.hkActiveHourly = v.activeHourly
                 row.lastSyncedAt = .now
             }
             Persistence.save(context, "Apple Health")
@@ -115,6 +116,8 @@ final class HealthKitService {
         var sleepHours: Double?
         var bodyWeight: Double?
         var workouts: [HKWorkoutInfo] = []
+        /// Saatlik aktif enerji (24 değer); günde hiç örnek yoksa nil
+        var activeHourly: [Double]?
     }
 
     #if canImport(HealthKit)
@@ -131,6 +134,7 @@ final class HealthKitService {
         for (k, v) in dist { out[k]?.distanceKm = v }
         for (k, v) in active { out[k]?.active = v }
         for (k, v) in resting { out[k]?.resting = v }
+        for (k, v) in try await hourlyActive(from: from, to: to) { out[k]?.activeHourly = v }
         for (k, v) in try await bodyMass(from: from, to: to) { out[k]?.bodyWeight = v }
         for (k, v) in try await sleep(from: from, to: to) { out[k]?.sleepHours = v }
         for w in try await workouts(from: from, to: to) { out[ActivityDay.key(w.start)]?.workouts.append(w) }
@@ -149,6 +153,26 @@ final class HealthKitService {
         var out: [String: Double] = [:]
         collection.enumerateStatistics(from: from, to: to) { stats, _ in
             if let q = stats.sumQuantity() { out[ActivityDay.key(stats.startDate)] = q.doubleValue(for: unit) }
+        }
+        return out
+    }
+
+    /// Saatlik aktif enerji: aktivitelerin saatleriyle karşılaştırıp mükerrer sayımı önlemek için
+    private func hourlyActive(from: Date, to: Date) async throws -> [String: [Double]] {
+        guard let store else { return [:] }
+        let type = HKQuantityType(.activeEnergyBurned)
+        let descriptor = HKStatisticsCollectionQueryDescriptor(
+            predicate: .quantitySample(type: type, predicate: HKQuery.predicateForSamples(withStart: from, end: to)),
+            options: .cumulativeSum, anchorDate: ActivityDay.start(from), intervalComponents: DateComponents(hour: 1))
+        let collection = try await descriptor.result(for: store)
+        var out: [String: [Double]] = [:]
+        collection.enumerateStatistics(from: from, to: to) { stats, _ in
+            guard let q = stats.sumQuantity() else { return }
+            let key = ActivityDay.key(stats.startDate)
+            let hour = ActivityDay.calendar.component(.hour, from: stats.startDate)
+            var arr = out[key] ?? Array(repeating: 0, count: 24)
+            if hour >= 0 && hour < 24 { arr[hour] += q.doubleValue(for: .kilocalorie()) }
+            out[key] = arr
         }
         return out
     }

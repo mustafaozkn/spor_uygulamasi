@@ -229,13 +229,15 @@ private struct EnergyHeroCard: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("\(phaseText) · Hedef: \(goal.title)")
                 if energy.result.isProjection {
-                    Text("Şimdiye kadar aktif enerji: \(Fmt.kcal(energy.result.activeSoFar)). Gün bitmediği için günlük hareket geçmiş ortalamayla, planlanan sporlar eklenerek öngörüldü.")
+                    Text(energy.phase == .complete
+                         ? "Apple Health verisi gün bitmeden okunmuş; eksik kısım geçmiş ortalamayla tamamlandı."
+                         : "Şimdiye kadar aktif enerji: \(Fmt.kcal(energy.result.activeSoFar)). Kalan saatler geçmiş tam günlerin ortalamasıyla, planlanan sporlar eklenerek öngörüldü.")
                 }
                 if energy.target.floorApplied {
                     Text("Güvenli alt sınır uygulandı (en az \(Fmt.kcal(energy.target.floor))).")
                 }
                 if energy.target.capApplied {
-                    Text("Toplam açık, harcamanın %25'i ile sınırlandı.")
+                    Text("Toplam açık, harcamanın %\(Int((energy.target.maxDeficitRatio * 100).rounded()))'i ile sınırlandı (\(goal.title.lowercased())).")
                 }
                 Text("Tüm enerji değerleri tahminidir; tartı ve bel eğilimine göre haftalık değerlendir.")
             }
@@ -263,7 +265,7 @@ private struct StepsCard: View {
             Label("Adımlar", systemImage: "figure.walk").font(.headline)
             HStack(spacing: 10) {
                 StatTile(title: "Apple Health", value: healthText)
-                StatTile(title: "Manuel (tahmini)", value: Fmt.int(energy.manualStepTotal))
+                StatTile(title: "Manuel (tahmini)", value: Fmt.int(Int(energy.result.countedManualSteps.rounded())))
                 StatTile(title: "Toplam (tahmini)", value: Fmt.steps(energy.result.totalSteps))
             }
             HStack(spacing: 8) {
@@ -284,7 +286,9 @@ private struct StepsCard: View {
             if !energy.manualSteps.isEmpty {
                 VStack(spacing: 0) {
                     ForEach(energy.manualSteps) { e in
-                        StepEntryRow(entry: e) { onSheet(.editSteps(e)) }
+                        StepEntryRow(entry: e, component: energy.result.stepComponents.first { $0.id == "steps-\(e.uid.uuidString)" }) {
+                            onSheet(.editSteps(e))
+                        }
                         if e.uid != energy.manualSteps.last?.uid { Divider() }
                     }
                 }
@@ -297,16 +301,17 @@ private struct StepsCard: View {
 
 private extension EnergyDay {
     var countedManualStepsNote: String {
-        var t = "Manuel adımlar yalnızca telefonun kaydetmediği hareket içindir ve tahminidir; Apple Health'e yazılmaz."
-        if manualStepTotal > 0, Int(result.countedManualSteps) < manualStepTotal {
-            t += " Bu günün \(Fmt.int(manualStepTotal - Int(result.countedManualSteps))) manuel adımı telefonsuz yapılan sporun içinde sayıldı."
-        }
+        var t = "Manuel adımlar yalnızca telefonun kaydetmediği hareket içindir ve tahminidir; Apple Health'e yazılmaz. Sınıfını (günlük hareketlilik / spor) sen seçersin."
+        let s = result.steps
+        if s.manualExercise > 0 { t += " \(Fmt.int(Int(s.manualExercise))) adım spor aktivitesi olarak işaretli: toplamda var, enerjisi sporun içinde." }
+        if s.manualExcluded > 0 { t += " \(Fmt.int(Int(s.manualExcluded))) adım Apple Health antrenmanıyla aynı saatte olduğu için toplama ikinci kez eklenmedi." }
         return t
     }
 }
 
 private struct StepEntryRow: View {
     let entry: ManualStepEntry
+    let component: EnergyComponent?
     var onEdit: () -> Void
 
     var body: some View {
@@ -317,7 +322,11 @@ private struct StepEntryRow: View {
                     Text(detail).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Pill(text: "tahmini", color: .orange)
+                if let c = component, c.status != .counted {
+                    EnergyStatusBadge(component: c)
+                } else {
+                    Pill(text: "tahmini", color: .orange)
+                }
                 Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
             }
             .contentShape(Rectangle())
@@ -327,7 +336,8 @@ private struct StepEntryRow: View {
     }
 
     private var detail: String {
-        var parts = [entry.source.title]
+        var parts = [entry.category.title, entry.source.title]
+        if let s = entry.startTime { parts.append(Fmt.time(s)) }
         if let m = entry.minutes { parts.append("\(m) dk") }
         if !entry.note.isEmpty { parts.append(entry.note) }
         return parts.joined(separator: " · ")
@@ -403,8 +413,10 @@ struct EnergyStatusBadge: View {
                 Pill(text: "aktif enerjiye dahil", color: .teal)
             case .planned:
                 Pill(text: "planlanan", color: .purple)
+            case .insideActivity:
+                Pill(text: "spor kaydının içinde", color: .teal)
             case .counted:
-                Pill(text: c.source.title, color: c.source == .measured ? .green : .orange)
+                Pill(text: c.source.title, color: c.source == .device ? .blue : .orange)
             }
         }
     }
@@ -493,9 +505,14 @@ private struct EnergyBreakdownCard: View {
                 Text("tahmini").font(.caption).foregroundStyle(.orange)
             }
             Text("Yöntem: \(r.method.title)").font(.caption).foregroundStyle(.secondary)
+            if r.resting.isSignificant, let h = r.resting.healthKcal, let pct = r.resting.differencePct {
+                Label("Dinlenme enerjisi: Apple Health \(Fmt.kcalExact(h)) · formül \(Fmt.kcalExact(r.resting.formulaKcal)) (%\(Int(abs(pct).rounded())) fark). Kullanılan: \(r.resting.used == .formula ? "formül" : "Apple Health").",
+                      systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(.orange)
+            }
             VStack(spacing: 6) {
                 row(r.ree.label, r.ree.kcal, r.ree.source.title)
-                row(energy.phase == .complete ? "Günlük hareket" : "Günlük hareket (öngörü)", r.projectedMovement, r.movement.source.title)
+                row(r.isProjection ? "Günlük hareket (öngörü)" : "Günlük hareket", r.projectedMovement, r.isProjection ? "uygulama tahmini" : r.movement.source.title)
                 ForEach(counted) { c in
                     row(c.status == .planned ? "\(c.label) (plan)" : c.label, c.kcal, c.source.title)
                 }
@@ -507,22 +524,20 @@ private struct EnergyBreakdownCard: View {
                     Text(Fmt.kcal(r.tdee)).font(.subheadline.weight(.semibold).monospacedDigit())
                 }
             }
-            DisclosureGroup("Nasıl hesaplandı?") {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("BMR (Mifflin-St Jeor): \(Fmt.kcalExact(r.bmr)) · kilo \(EnergyCalculator.fmt(energy.input.weightKg)) kg")
-                    if let d = r.movement.detail { Text("Hareket: \(d)") }
-                    ForEach(r.activities.filter { !$0.isCounted }) { c in
-                        Text("\(c.label): \(c.detail ?? "sayılmadı")")
-                    }
-                    ForEach(r.notes, id: \.self) { Text("• \($0)") }
-                    Text(targetExplanation)
-                    Text("Aktiviteler net MET ile eklenir ((MET−1) × kg × saat); Apple Health'te kayıtlı enerji ikinci kez sayılmaz.")
+            Text(targetExplanation).font(.caption).foregroundStyle(.secondary)
+            NavigationLink {
+                EnergyExplanationView(energy: energy)
+            } label: {
+                HStack {
+                    Label("Nasıl hesaplandı?", systemImage: "function")
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
                 }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .padding(.top, 4)
+                .font(.subheadline)
+                .contentShape(Rectangle())
             }
-            .font(.subheadline)
+            .buttonStyle(.plain)
+            .foregroundStyle(Color.accentColor)
         }
     }
 
@@ -532,7 +547,7 @@ private struct EnergyBreakdownCard: View {
         s += " − hedef açığı \(Fmt.int(Int(t.goalDeficit.rounded())))"
         s += " − tahmin payı \(Fmt.int(Int(t.estimateBuffer.rounded())))"
         if t.adjustment != 0 { s += " + onaylı düzeltme \(Fmt.int(Int(t.adjustment)))" }
-        s += ". Tahmini spor kalorilerinin bir kısmı (en fazla 200 kcal) hedefe eklenmez."
+        s += " = \(Fmt.int(t.recommended)) kcal."
         return s
     }
 

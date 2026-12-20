@@ -35,7 +35,7 @@ func runEnergyTests() {
     // --- Health yöntemi: adımlar aktif enerjiye dahil, tekrar eklenmez
     let h = EnergyCalculator.day(DayEnergyInput(profile: p, phase: .complete, hkSteps: 9000, hkActiveKcal: 420, hkRestingKcal: 1750))
     check(h.method == .health, "Health yöntemi")
-    check(h.ree.source == .measured && near(h.ree.kcal, 1750), "Health dinlenme enerjisi kullanıldı")
+    check(h.ree.source == .device && near(h.ree.kcal, 1750) && h.resting.used == .healthDay, "Health dinlenme enerjisi (Apple Health tahmini) kullanıldı")
     check(near(h.movement.kcal, 420), "hareket = aktif enerji; adım enerjisi eklenmedi (\(h.movement.kcal))")
     check(near(h.tdee, (1750 + 420) * 1.1, 1), "Health TDEE")
     // Mantıksız dinlenme enerjisi → BMR
@@ -49,7 +49,7 @@ func runEnergyTests() {
                                                   hkWorkouts: [hkVolley], activities: [manualVolley]))
     check(dup.method == .health, "dup: Health yöntemi")
     check(dup.activities.first { $0.id == "m1" }?.status == .excluded, "manuel voleybol Health ile eşleşti → hariç")
-    check(dup.activities.first { $0.id == "hk-w1" }?.status == .counted && dup.activities.first { $0.id == "hk-w1" }?.source == .measured, "Health antrenmanı ölçülen, bir kez sayıldı")
+    check(dup.activities.first { $0.id == "hk-w1" }?.status == .counted && dup.activities.first { $0.id == "hk-w1" }?.source == .device, "Health antrenmanı Apple Health tahmini, bir kez sayıldı")
     check(near(dup.movement.kcal, 550), "hareket = aktif 900 − antrenman 350")
     check(near(dup.movement.kcal + dup.exerciseKcal + dup.activities.filter { $0.status == .includedInHealth }.reduce(0) { $0 + $1.kcal }, 900, 1),
           "toplam aktif = Health aktif enerjisi (900), mükerrer yok")
@@ -88,8 +88,8 @@ func runEnergyTests() {
     let volley60 = ActivityInput(id: "m7", kind: .volleyball, minutes: 60)   // 25 adım/dk → 1500
     let overlap = EnergyCalculator.day(DayEnergyInput(profile: p, phase: .complete, hkSteps: 6200, hkActiveKcal: 280,
                                                       manualSteps: 2000, activities: [volley60]))
-    check(overlap.countedManualSteps == 500, "manuel 2000 − voleybol 1500 = 500 (\(overlap.countedManualSteps))")
-    check(overlap.notes.contains { $0.contains("düşüldü") }, "manuel adım düşme notu")
+    check(overlap.countedManualSteps == 2000 && overlap.totalSteps == 8200, "manuel adımlar spora kendiliğinden sayılmaz (\(overlap.countedManualSteps))")
+    check(near(overlap.movement.kcal, 280 + EnergyMath.stepNetKcal(steps: 2000, heightCm: 177, weightKg: 80), 0.5), "2000 manuel adımın tamamı günlük harekette")
 
     // Adım yöntemi: saatli koşu adımları Health adımlarından düşülür, koşu net MET ile eklenir
     let run = ActivityInput(id: "m8", kind: .running, intensity: .moderate, minutes: 30, deviceWorn: true)
@@ -110,18 +110,23 @@ func runEnergyTests() {
     check(!past.isProjection, "geçmiş gün öngörü değil")
 
     // --- Bugün (tamamlanmamış): geçmiş ortalama ve plan
-    let todayIn = DayEnergyInput(profile: p, phase: .inProgress(elapsedFraction: 0.4), hkSteps: 2500, hkActiveKcal: 110,
+    // 09:36: uyanık saatlerin %16'sı geçti
+    let todayIn = DayEnergyInput(profile: p, phase: .inProgress(elapsedFraction: 0.4), hkSteps: 2500, hkActiveKcal: 160,
                                  activities: [ActivityInput(id: "pl2", kind: .volleyball, minutes: 90, isPlanned: true)],
-                                 typicalMovement: 380)
+                                 typicalMovement: 380, typicalMovementDays: 10)
     let today = EnergyCalculator.day(todayIn)
+    let remaining = 1 - EnergyCalculator.wakingShareElapsed(0.4)
+    check(near(remaining, 0.8375, 0.001), "kalan uyanık saat payı")
     check(today.isProjection, "bugün öngörü")
-    check(near(today.projectedMovement, 380), "hareket geçmiş ortalamayla öngörüldü (yalnızca o ana kadarki 110 değil)")
+    check(near(today.projectedMovement, 160 + 380 * remaining), "öngörü = şimdiye kadar + beklenen × kalan pay (\(today.projectedMovement))")
+    check(today.projectedMovement > today.movement.kcal, "yalnızca o ana kadarki 160 kcal kullanılmadı")
     check(today.activities.first?.status == .planned, "plan öngörüye eklendi")
-    check(near(today.tdee, (bmr + 380 + 360) * 1.1, 1), "bugün öngörülen TDEE (\(today.tdee))")
-    check(near(today.activeSoFar, 110), "şimdiye kadar aktif = 110")
-    // Hareket ortalamayı aştıysa gerçekleşen kullanılır
-    var busy = todayIn; busy.hkActiveKcal = 520; busy.activities = []
-    check(near(EnergyCalculator.day(busy).projectedMovement, 520), "ortalamayı aşan gerçekleşen hareket korunur")
+    check(near(today.tdee, (bmr + 160 + 380 * remaining + 360) * 1.1, 1), "bugün öngörülen TDEE (\(today.tdee))")
+    check(near(today.activeSoFar, 160), "şimdiye kadar aktif = 160")
+    // Akşam: hareketin çoğu gerçekleşmiş, ortalamayla sınırlanmaz
+    var evening = todayIn; evening.phase = .inProgress(elapsedFraction: 22.0 / 24); evening.hkActiveKcal = 520; evening.activities = []
+    check(near(EnergyCalculator.day(evening).projectedMovement, 520 + 380 * (1 - EnergyCalculator.wakingShareElapsed(22.0 / 24))),
+          "akşam: gerçekleşen + kalan 1 saatin payı")
     // Plan gerçekleşti (aynı tür) → tekrar sayılmaz
     var doneToo = todayIn
     doneToo.activities.append(ActivityInput(id: "d2", kind: .volleyball, minutes: 90))
@@ -130,7 +135,7 @@ func runEnergyTests() {
     check(near(dt.exerciseKcal, 360), "yalnızca gerçekleşen voleybol (\(dt.exerciseKcal))")
     // Geçmiş yokken bugün: profil seviyesiyle öngörü, eksik veri 0 sayılmaz
     var noHist = todayIn; noHist.typicalMovement = nil; noHist.activities = []
-    check(near(EnergyCalculator.day(noHist).projectedMovement, bmr * 0.10, 1), "geçmiş yok → profil seviyesiyle öngörü")
+    check(near(EnergyCalculator.day(noHist).projectedMovement, max(bmr * 0.10, 160 + bmr * 0.10 * remaining), 1), "geçmiş yok → profil seviyesiyle öngörü")
 
     // --- Kuvvet antrenmanı: hacimden bağımsız
     let light = StrengthWorkoutInput(totalSeconds: 3600, setSeconds: 900, measuredSetCount: 18, restSeconds: 2400, completedSets: 18, averageRIR: 2)

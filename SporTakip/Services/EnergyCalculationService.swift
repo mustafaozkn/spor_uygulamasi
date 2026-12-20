@@ -45,19 +45,22 @@ struct EnergyCalculationService {
     // MARK: Vücut ölçüleri
 
     /// O gün için kilo: o güne kadarki son ölçüm → Apple Health → profil
-    func weightKg(on day: Date) -> Double {
+    func weightKg(on day: Date) -> Double { weight(on: day).kg }
+
+    /// Kilo ve kaynağı (açıklama ekranı için)
+    func weight(on day: Date) -> (kg: Double, source: String) {
         let end = ActivityDay.end(day)
         var d = FetchDescriptor<BodyMeasurement>(predicate: #Predicate<BodyMeasurement> { $0.date < end && $0.bodyWeight != nil },
                                                  sortBy: [SortDescriptor(\.date, order: .reverse)])
         d.fetchLimit = 1
-        if let w = (try? context.fetch(d))?.first?.bodyWeight, w > 0 { return w }
+        if let m = (try? context.fetch(d))?.first, let w = m.bodyWeight, w > 0 { return (w, "son ölçüm (\(Fmt.day(m.date)))") }
         // Apple Health kapalıysa önbellekteki eski Health kilosu kullanılmaz
-        guard profile.healthKitEnabled else { return profile.weightKg }
+        guard profile.healthKitEnabled else { return (profile.weightKg, "profil") }
         var h = FetchDescriptor<DailyActivity>(predicate: #Predicate<DailyActivity> { $0.date < end && $0.hkBodyWeight != nil },
                                                sortBy: [SortDescriptor(\.date, order: .reverse)])
         h.fetchLimit = 1
-        if let w = (try? context.fetch(h))?.first?.hkBodyWeight, w > 0 { return w }
-        return profile.weightKg
+        if let r = (try? context.fetch(h))?.first, let w = r.hkBodyWeight, w > 0 { return (w, "Apple Health (\(Fmt.day(r.date)))") }
+        return (profile.weightKg, "profil")
     }
 
     /// Kilo serisi: manuel ölçümler öncelikli, ölçüm olmayan günlerde Apple Health
@@ -101,10 +104,13 @@ struct EnergyCalculationService {
         let h = healthOn ? snap.health[key] : nil
         let steps = snap.steps[key] ?? []
         let acts = snap.activities[key] ?? []
-        let input = DayEnergyInput(profile: p, weightKg: weightKg(on: day), phase: phase,
+        let w = weight(on: day)
+        let input = DayEnergyInput(profile: p, weightKg: w.kg, weightSource: w.source, phase: phase,
                                    hkSteps: h?.hkSteps, hkActiveKcal: h?.hkActiveEnergy, hkRestingKcal: h?.hkRestingEnergy,
-                                   hkWorkouts: h?.hkWorkouts ?? [], manualSteps: Double(steps.reduce(0) { $0 + $1.steps }),
-                                   activities: acts.map(\.input))
+                                   hkWorkouts: h?.hkWorkouts ?? [], hkActiveHourly: h?.hkActiveHourly,
+                                   // Tam günlerde veri gün bittikten sonra okunmadıysa eksik kabul edilir
+                                   hkDataComplete: phase != .complete || (h?.isCompleteForDay ?? true),
+                                   stepEntries: steps.map(\.input), activities: acts.map(\.input))
         return (input, h, steps, acts)
     }
 
@@ -134,18 +140,28 @@ struct EnergyCalculationService {
             var input = made.0
             let h = made.1, steps = made.2, acts = made.3
             var r = EnergyCalculator.day(input)
-            if phase != .complete {
-                // Son 14 tam gün: aynı yöntemle hesaplanan günlerin hareket ortalaması + Health dinlenme ortalaması
+            if phase != .complete || !input.hkDataComplete {
+                // Son 14 TAM gün (bu gün hariç). Yalnızca Apple Health verisi gün bittikten sonra okunmuş günler:
+                // eksik okunmuş günler ve devam eden gün ortalamalara girmez.
                 let anchor = min(day, ActivityDay.start(now))
-                let hist = (1...Self.historyDays).map { completeResult(ActivityDay.add(-$0, to: anchor)) }
-                let same = hist.filter { $0.method == r.method && r.method != .profile }
-                if same.count >= 3 { input.typicalMovement = same.map(\.movement.kcal).reduce(0, +) / Double(same.count) }
-                let rests = hist.filter { $0.ree.source == .measured }.map(\.ree.kcal)
-                if rests.count >= 3 { input.restingReference = rests.reduce(0, +) / Double(rests.count) }
+                let histDays = (1...Self.historyDays).map { ActivityDay.add(-$0, to: anchor) }
+                let histInputs = histDays.map { makeInput(day: $0, phase: .complete, snap: snap, profile: p, healthOn: healthOn).0 }
+                let hist = histDays.map(completeResult)
+                let same = hist.filter { $0.method == r.method && r.method != .profile && $0.healthDataComplete }
+                if same.count >= 3 {
+                    input.typicalMovement = same.map(\.movement.kcal).reduce(0, +) / Double(same.count)
+                    input.typicalMovementDays = same.count
+                }
+                let samples = zip(histInputs, hist).map { i, res in
+                    RestingSample(kcal: i.hkRestingKcal, bmr: res.bmr, isComplete: true, dataComplete: i.hkDataComplete)
+                }
+                if let ref = RestingEnergy.reference(samples) {
+                    input.restingReference = ref.kcal
+                    input.restingReferenceDays = ref.days
+                }
                 r = EnergyCalculator.day(input)
-            } else {
-                completeCache[ActivityDay.key(day)] = r
             }
+            if phase == .complete { completeCache[ActivityDay.key(day)] = r }
             let t = CalorieTargets.target(tdee: r.tdee, bmr: r.bmr, sex: p.sex, goal: p.goal,
                                           estimatedExerciseKcal: r.estimatedExerciseKcal, adjustment: prof.calorieAdjustment)
             result.append(EnergyDay(key: ActivityDay.key(day), date: day, phase: phase, input: input, result: r, target: t,

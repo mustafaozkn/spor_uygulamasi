@@ -145,6 +145,7 @@ enum ActivityExporter {
                 case .planned: counted = "planned_projection"
                 case .includedInHealth: counted = "included_in_health_active_energy"
                 case .excluded: counted = "excluded_duplicate_or_not_done"
+                case .insideActivity: counted = "inside_other_activity"
                 }
                 return PerformanceExport.Activity(type: c.kind?.rawValue ?? "other", name: c.label, minutes: c.minutes ?? 0,
                                                   intensity: rec?.intensity.rawValue, kcal: Int(c.kcal.rounded()),
@@ -174,21 +175,23 @@ enum ActivityExporter {
 
         let methods = Set(list.map(\.result.method))
         var sources = ["Mifflin-St Jeor BMR (profil + son kilo ölçümü)"]
-        if methods.contains(.health) { sources.append("Apple Health aktif/dinlenme enerjisi ve antrenmanları (ölçülen)") }
+        if methods.contains(.health) { sources.append("Apple Health aktif/dinlenme enerjisi ve antrenmanları (Apple Health'in kendi tahmini; doğrudan ölçüm değil)") }
         if methods.contains(.steps) { sources.append("Apple Health adım sayısı (adımlardan net yürüme enerjisi)") }
         if methods.contains(.profile) { sources.append("Profil aktivite seviyesi (Apple Health verisi olmayan günler)") }
         if list.contains(where: { $0.manualStepTotal > 0 }) { sources.append("Manuel tahmini adımlar (telefonun kaydetmediği hareket)") }
         if list.contains(where: { !$0.activities.isEmpty }) { sources.append("Manuel aktiviteler ve SporTakip antrenmanları (net MET tahmini)") }
         let trend = service.trend()
         export.energy_model = .init(
-            note: "Tüm enerji değerleri tahminidir. kcal_source: measured = Apple Health ölçümü, estimated = uygulama tahmini.",
+            note: "Tüm enerji değerleri tahminidir. kcal_source: health_estimate = Apple Health'in (cihaz) tahmini, estimated = uygulama tahmini. Hiçbiri doğrudan ölçülmüş kalori değildir.",
             data_sources: sources,
             rules: ["Apple Health aktif enerjisi kullanıldığında adımlar ve Health antrenmanları tekrar eklenmez.",
                     "Health antrenmanıyla eşleşen manuel aktivite hariç tutulur.",
                     "Aktiviteler net MET ((MET-1) x kg x saat) ile eklenir; BMR'ye brüt MET eklenmez.",
-                    "Manuel adımlardan aynı gün telefonsuz yapılan sporun adımları düşülür.",
-                    "Tamamlanmamış gün: hareket son 14 günün ortalamasıyla, planlanan sporlar eklenerek öngörülür.",
-                    "Kalori hedefi = TDEE - hedef açığı - tahmini spor kalorisinin %25'i (en fazla 200) + onaylı düzeltme; alt sınır max(BMR, 1500/1200)."],
+                    "Manuel adımlar kullanıcının seçtiği sınıfa göre sayılır (günlük hareketlilik / spor aktivitesi); spora kendiliğinden sayılmaz.",
+                    "Saat bilgisi olan kayıtlar karşılaştırılır: Apple Health antrenmanı veya aynı saatlerde Health'te kayıtlı aktif enerji düşülür; çakışan manuel aktiviteler bir kez sayılır.",
+                    "Dinlenme enerjisi: Mifflin-St Jeor her zaman hesaplanır; Apple Health değeri yalnızca tam ve eksiksiz günlerde (ortalamada en az 3 gün) kullanılır.",
+                    "Tamamlanmamış gün: o ana kadarki hareket + kalan uyanık saatler için son 14 tam günün ortalaması; planlanan sporlar eklenir.",
+                    "Kalori hedefi = TDEE - hedef açığı - tahmini spor kalorisinin %25'i (en fazla 200) + onaylı düzeltme; toplam açık sınırı (rekomp %15, yağ kaybı %25) ve alt sınır (rekomp max(BMR×1,1, 1500/1200))."],
             trend: trend.reasons.joined(separator: " "))
     }
 }

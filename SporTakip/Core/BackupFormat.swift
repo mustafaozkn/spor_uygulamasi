@@ -49,6 +49,15 @@ public struct BackupFile: Codable {
         public var source: String
         public var minutes: Int?
         public var note: String
+        /// "movement" | "exercise" (eski yedeklerde yok → movement)
+        public var category: String?
+        public var startTime: Date?
+
+        public init(uid: UUID, date: Date, steps: Int, source: String, minutes: Int?, note: String,
+                    category: String? = nil, startTime: Date? = nil) {
+            self.uid = uid; self.date = date; self.steps = steps; self.source = source; self.minutes = minutes; self.note = note
+            self.category = category; self.startTime = startTime
+        }
     }
 
     public struct ActivityDTO: Codable, Equatable {
@@ -264,7 +273,7 @@ public struct BackupFile: Codable {
 /// ChatGPT'ye analiz için gönderilecek performans özeti.
 public struct PerformanceExport: Codable {
     public var export_type = "performance_summary"
-    public var schema_version = "1.2"
+    public var schema_version = "1.3"
     public var generated_at: String
     public var period_days: Int
     public var weight_unit: String

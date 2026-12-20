@@ -64,6 +64,8 @@ final class DailyActivity {
     var hkSleepHours: Double? = nil
     var hkBodyWeight: Double? = nil
     var hkWorkoutsData: Data? = nil
+    /// Saatlik aktif enerji (24 değer, JSON). Zaman aralığı karşılaştırması için; yoksa nil
+    var hkActiveHourlyData: Data? = nil
     var lastSyncedAt: Date? = nil
 
     init(dayKey: String, date: Date) {
@@ -77,6 +79,17 @@ final class DailyActivity {
             return (try? BackupFile.decoder().decode([HKWorkoutInfo].self, from: d)) ?? []
         }
         set { hkWorkoutsData = try? BackupFile.encoder().encode(newValue) }
+    }
+
+    var hkActiveHourly: [Double]? {
+        get { hkActiveHourlyData.flatMap { try? JSONDecoder().decode([Double].self, from: $0) } }
+        set { hkActiveHourlyData = newValue.flatMap { try? JSONEncoder().encode($0) } }
+    }
+
+    /// Veri gün bittikten sonra mı okundu? (false → değerler günün yalnızca bir kısmını kapsar)
+    var isCompleteForDay: Bool {
+        guard let s = lastSyncedAt else { return false }
+        return s >= ActivityDay.end(date)
     }
 
     var hasAnyHealthData: Bool {
@@ -105,12 +118,26 @@ final class ManualStepEntry {
     var minutes: Int? = nil
     var note: String = ""
     var createdAt: Date = Date.now
+    /// Kullanıcının seçtiği sınıf: günlük hareketlilik (varsayılan) veya spor aktivitesi
+    var categoryRaw: String = ManualStepCategory.movement.rawValue
+    /// Başlangıç saati (isteğe bağlı) – Apple Health ve aktivitelerle zaman çakışması kontrolü
+    var startTime: Date? = nil
 
-    init(uid: UUID = UUID(), date: Date, steps: Int, source: ManualStepSource = .quick, minutes: Int? = nil, note: String = "") {
+    init(uid: UUID = UUID(), date: Date, steps: Int, source: ManualStepSource = .quick, minutes: Int? = nil, note: String = "",
+         category: ManualStepCategory = .movement, startTime: Date? = nil) {
         self.uid = uid; self.date = date; self.steps = steps; self.sourceRaw = source.rawValue; self.minutes = minutes; self.note = note
+        self.categoryRaw = category.rawValue; self.startTime = startTime
     }
 
     var source: ManualStepSource { ManualStepSource(rawValue: sourceRaw) ?? .custom }
+    var category: ManualStepCategory {
+        get { ManualStepCategory(rawValue: categoryRaw) ?? .movement }
+        set { categoryRaw = newValue.rawValue }
+    }
+
+    var input: ManualStepInput {
+        ManualStepInput(id: uid.uuidString, steps: Double(steps), category: category, start: startTime, minutes: minutes)
+    }
 }
 
 enum ActivityRecordSource: String {

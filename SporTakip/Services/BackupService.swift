@@ -67,7 +67,8 @@ struct BackupService {
                                   favoriteKinds: p.favoriteKinds.map(\.rawValue))
         }
         let steps = ((try? context.fetch(FetchDescriptor<ManualStepEntry>(sortBy: [SortDescriptor(\.date)]))) ?? []).map {
-            BackupFile.ManualStepDTO(uid: $0.uid, date: $0.date, steps: $0.steps, source: $0.sourceRaw, minutes: $0.minutes, note: $0.note)
+            BackupFile.ManualStepDTO(uid: $0.uid, date: $0.date, steps: $0.steps, source: $0.sourceRaw, minutes: $0.minutes, note: $0.note,
+                                     category: $0.categoryRaw, startTime: $0.startTime)
         }
         let activities = ((try? context.fetch(FetchDescriptor<ManualActivity>(sortBy: [SortDescriptor(\.date)]))) ?? []).map {
             BackupFile.ActivityDTO(uid: $0.uid, date: $0.date, startTime: $0.startTime, minutes: $0.minutes, kind: $0.kindRaw,
@@ -224,7 +225,9 @@ struct BackupService {
             }
             for e in file.manualSteps ?? [] {
                 let entry = ManualStepEntry(uid: e.uid, date: e.date, steps: e.steps, source: ManualStepSource(rawValue: e.source) ?? .custom,
-                                            minutes: e.minutes, note: e.note)
+                                            minutes: e.minutes, note: e.note,
+                                            category: e.category.flatMap(ManualStepCategory.init(rawValue:)) ?? .movement,
+                                            startTime: e.startTime)
                 context.insert(entry)
             }
             for a in file.activities ?? [] {

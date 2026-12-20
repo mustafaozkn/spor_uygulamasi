@@ -99,18 +99,26 @@ Amaç, o gün beslenmeyle alınması gereken kaloriyi tahmin etmektir. Ekranın 
 - Bitirilen SporTakip antrenmanı otomatik enerji kaydı olur.
   - Hesap süre, ölçülen set/dinlenme süresi, RIR ve kiloya dayanır; kaldırılan hacim kullanılmaz.
   - Kcal elle düzeltilebilir.
-- Enerji: Mifflin-St Jeor BMR, Apple Health aktif/dinlenme enerjisi ya da adım/profil tahmini,
-  net MET ile aktiviteler, TEF.
-  - Kullanılan yöntem ve "Nasıl hesaplandı?" dökümü gösterilir.
+- Enerji: dinlenme enerjisi + günlük hareket + net MET ile aktiviteler + TEF. Bütün değerler **tahminidir**;
+  Apple Health değerleri de cihazın tahmini olarak etiketlenir ("ölçülen" denmez).
+  - Dinlenme: Mifflin-St Jeor her zaman ayrıca hesaplanır. Apple Health değeri yalnızca tam ve gün bittikten
+    sonra okunmuş günlerde kullanılır; bugün için en az 3 böyle günün ortalaması alınır. Eksikse formül kullanılır,
+    belirgin fark (≥ %10) kullanıcıya gösterilir.
+  - "Nasıl hesaplandı?" ekranı bütün değerleri, kaynaklarını ve formülleri sayılarıyla gösterir.
 - **Mükerrer sayım yok:**
   - Health aktif enerjisi kullanılıyorsa adımlar ve Health antrenmanları ayrıca eklenmez.
-  - Health antrenmanıyla eşleşen manuel kayıt "tekrar sayılmadı" olarak işaretlenir.
-  - Telefonsuz sporun adımları manuel adımlardan düşülür.
-- Gün bitmediyse hesap yalnızca o ana kadarki aktiviteye dayanmaz: günlük hareket son 14 günün
-  ortalamasıyla, planlanan sporlar eklenerek **gün sonuna öngörülür**.
+  - Health antrenmanıyla saatleri çakışan manuel kayıt "tekrar sayılmadı" olarak işaretlenir.
+  - Saatli aktivitelerde, aynı saatlerde Apple Health'te kayıtlı aktif enerji düşülür (saatlik veri).
+  - Saatleri çakışan manuel aktiviteler (ör. yürüyüş + ağırlık antrenmanı) ortak süreyi bir kez sayar.
+- Manuel adımlar spora kendiliğinden sayılmaz: kullanıcı **günlük hareketlilik** ya da **spor aktivitesi** seçer;
+  isteğe bağlı saat girilirse Health antrenmanları ve aktivitelerle karşılaştırılır. Adım toplamı Apple Health +
+  manuel adımlardır.
+- Gün bitmediyse hesap yalnızca o ana kadarki aktiviteye dayanmaz: o ana kadarki hareket + kalan uyanık saatler
+  için son 14 tam günün ortalaması, planlanan sporlar eklenerek **gün sonuna öngörülür**. Telefonun/saatin
+  kaydedemediği gündelik hareket için bir pay eklenir.
 - Kalori hedefi: ölçülü açık (yağ kaybı %20 / en fazla 500, rekompozisyon %10 / en fazla 300).
   - Tahmini spor kalorisinin bir kısmı hedefe eklenmez.
-  - Alt sınır BMR'dir.
+  - Toplam açık sınırı: rekompozisyon %15, yağ kaybı %25. Alt sınır: rekompozisyonda BMR × 1,1.
   - Haftalık ortalama harcama ve hedef gösterilir.
 - 2-4 haftalık **kilo, bel ve antrenman performansı** eğilimi:
   - Hedefe göre ±100-150 kcal önerilir.

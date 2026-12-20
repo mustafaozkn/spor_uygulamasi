@@ -59,6 +59,7 @@ enum IntegrationTests {
         ("tekrar değerleri otomatik doldurulmaz", { try IntegrationTests.noAutoFill($0, $1) }),
         ("alternatif seçiminde geçmiş korunur", { try IntegrationTests.replacementPreservesHistory($0, $1) }),
         ("kütüphaneden alternatif seçimi", { try IntegrationTests.catalogReplacement($0, $1) }),
+        ("enerji: eksik Health günü, dinlenme ortalaması, adım sınıfı", { try IntegrationTests.energyDataQuality($0, $1) }),
         ("program güncellemesi geçmişi korur + fark", { try IntegrationTests.programUpdatePreservesHistory($0, $1) }),
         ("ev rutini ana rotasyonu etkilemez", { try IntegrationTests.homeRoutineIsolation($0, $1) }),
         ("kg/lb tutarlılığı", { try IntegrationTests.unitsConsistency($0, $1) }),
@@ -240,6 +241,46 @@ enum IntegrationTests {
     }
 
     // MARK: 3) Hareket değişimi
+
+    static func energyDataQuality(_ ctx: ModelContext, _ c: Checker) throws {
+        let service = ActivityService(context: ctx)
+        service.profile.healthKitEnabled = true
+        let bmr = EnergyMath.bmr(weightKg: 80, heightCm: 177, age: 30, sex: .male)
+        // 3 tam gün (gün bittikten sonra okunmuş) + 1 gün ortasında okunmuş (eksik) gün
+        for i in 2...4 { healthDay(ctx, ActivityDay.add(-i, to: .now), steps: 8000, active: 400, resting: 1800) }
+        let partialDay = ActivityDay.add(-1, to: .now)
+        healthDay(ctx, partialDay, steps: 2500, active: 120, resting: 850)
+        HealthKitService.row(for: ActivityDay.key(partialDay), date: partialDay, context: ctx).lastSyncedAt =
+            ActivityDay.calendar.date(bySettingHour: 11, minute: 0, second: 0, of: partialDay)
+        try ctx.save()
+        let energy = EnergyCalculationService(context: ctx)
+        let today = energy.day(.now)
+        c.check(today.input.restingReferenceDays == 3, "dinlenme ortalaması yalnızca 3 tam gün: \(today.input.restingReferenceDays)")
+        c.near(today.input.restingReference ?? 0, 1800, "eksik günün 850 kcal'i ortalamaya girmedi", tol: 0.5)
+        c.check(today.result.resting.used == .healthAverage, "bugün ortalama kullanılır")
+        let partial = energy.day(partialDay)
+        c.check(!partial.result.healthDataComplete && partial.result.resting.used != .healthDay, "eksik okunmuş günün dinlenme değeri kullanılmadı")
+        c.check(partial.result.projectedMovement >= partial.result.movement.kcal, "eksik gün hareketi tamamlandı")
+        c.check(abs(partial.result.resting.formulaKcal - bmr) < 0.5, "formül ayrıca hesaplandı")
+        // Adım sınıfı ve saat kaydedilir, yedekte korunur
+        let past = ActivityDay.add(-3, to: .now)
+        let start = ActivityDay.calendar.date(bySettingHour: 18, minute: 0, second: 0, of: past)!
+        service.addActivity(kind: .volleyball, on: past, minutes: 60, intensity: .moderate, startTime: start)
+        service.addSteps(1500, on: past, source: .custom, minutes: 30, category: .exercise, startTime: start)
+        try ctx.save()
+        let d = energy.day(past)
+        c.check(d.result.steps.manualExercise == 1500 && d.result.totalSteps == 9500, "spor adımları toplamda: \(String(describing: d.result.totalSteps))")
+        c.check(d.result.stepComponents.first?.status == .insideActivity, "spor adımı enerjisi voleybolun içinde")
+        let file = try BackupFile.decode(try BackupService(context: ctx).makeBackup())
+        c.check(file.manualSteps?.first?.category == "exercise" && file.manualSteps?.first?.startTime != nil, "yedekte sınıf ve saat")
+        let other = try makeContext()
+        _ = try BackupService(context: other).restore(file)
+        let restored = ActivityService(context: other).steps(on: past).first
+        c.check(restored?.category == .exercise && restored?.startTime != nil, "geri yüklemede sınıf ve saat")
+        // Açıklama ekranı verisi
+        let sections = EnergyExplainer.explain(input: d.input, result: d.result, target: d.target)
+        c.check(sections.contains { $0.title == "Dinlenme enerjisi" } && sections.contains { $0.title == "Kalori hedefi" }, "Nasıl hesaplandı bölümleri")
+    }
 
     static func catalogReplacement(_ ctx: ModelContext, _ c: Checker) throws {
         let service = WorkoutService(context: ctx)
@@ -633,7 +674,7 @@ enum IntegrationTests {
 
         let text = PerformanceExporter.export(days: 30, context: ctx)
         guard let obj = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else { throw TestFailure("JSON değil") }
-        c.check(obj["schema_version"] as? String == "1.2", "şema sürümü")
+        c.check(obj["schema_version"] as? String == "1.3", "şema sürümü")
         c.check(obj["daily_activity"] == nil && obj["profile"] == nil, "sağlık verisi varsayılan olarak dışa aktarılmaz")
         guard let sess = (obj["sessions"] as? [[String: Any]])?.first else { throw TestFailure("oturum yok") }
         let timing = sess["timing"] as? [String: Any]

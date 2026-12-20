@@ -133,12 +133,12 @@ sıradaki gün `C`'dir; hafta değişince sıra sıfırlanmaz. Programdaki gün 
 ## Performans dışa aktarımı (ChatGPT'ye gönderim)
 
 Ayarlar → ChatGPT → *Performans verilerimi dışa aktar* seçeneği şu yapıda bir JSON üretir
-(`schema_version` 1.2; ağırlıklar Ayarlar'daki birimde, `weight_unit` alanında belirtilir):
+(`schema_version` 1.3; ağırlıklar Ayarlar'daki birimde, `weight_unit` alanında belirtilir):
 
 ```json
 {
   "export_type": "performance_summary",
-  "schema_version": "1.2",
+  "schema_version": "1.3",
   "period_days": 30,
   "weight_unit": "kg",
   "active_program": { "...": "program şeması ile aynı" },
@@ -171,7 +171,7 @@ Ayarlar → ChatGPT → *Performans verilerimi dışa aktar* seçeneği şu yap�
   eski kayıtlar için tahmini değer ölçüm gibi gösterilmez.
 * `skipped_sets`: programda planlanıp yapılmayan çalışma setleri.
 
-### Aktivite ve enerji bölümü (1.2, isteğe bağlı)
+### Aktivite ve enerji bölümü (1.2+, isteğe bağlı)
 
 Ayarlar → ChatGPT → **Aktivite ve enerji verilerini ekle** açıksa dışa aktarıma şu alanlar eklenir.
 Bu seçenek varsayılan olarak kapalıdır. Uygulama veriyi hiçbir yere göndermez; metni kullanıcı kopyalar.
@@ -198,12 +198,13 @@ Bu seçenek varsayılan olarak kapalıdır. Uygulama veriyi hiçbir yere gönder
 }
 ```
 
-* **`health_*`** alanları Apple Health ölçümüdür. Veri yoksa alan **yazılmaz**, sıfır değildir.
+* **`health_*`** alanları Apple Health'in (iPhone/Apple Watch) kendi tahminleridir; doğrudan ölçülmüş kalori değildir. Veri yoksa alan **yazılmaz**, sıfır değildir.
 * **`manual_steps_estimated`:** Kullanıcının telefonsuz hareket için girdiği tahmini adımlar.
-* **`kcal_source`:** `measured` Apple Health'ten gelir, `estimated` uygulama tahminidir.
+* **`kcal_source`:** `health_estimate` Apple Health'in tahminidir, `estimated` uygulamanın tahminidir (1.3'ten önce `measured` yazılıyordu).
 * **`counted`** şu değerlerden birini alır:
   * `counted`: Hesaba katıldı.
   * `included_in_health_active_energy`: Apple Health aktif enerjisinin içinde, ayrıca eklenmedi.
   * `excluded_duplicate_or_not_done`: Health antrenmanıyla eşleştiği ya da plan yapılmadığı için sayılmadı.
   * `planned_projection`: Bugün için planlanan aktivite, gün sonu öngörüsüne katıldı.
+  * `inside_other_activity`: "Spor aktivitesi" olarak işaretlenen manuel adımlar; enerjisi o günkü spor kaydının içinde.
 * **`day_complete: false`:** Gün henüz bitmemiştir. Bu durumda `estimated_tdee_kcal` gün sonu öngörüsüdür.
