@@ -291,6 +291,7 @@ struct WorkoutSummaryView: View {
     }
 
     @State private var rows: [Row] = []
+    @State private var exportItem: ExportItem?
 
     var body: some View {
         NavigationStack {
@@ -346,7 +347,11 @@ struct WorkoutSummaryView: View {
             }
             .navigationTitle("Antrenman tamamlandı")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Kapat") { dismiss() } } }
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) { SessionExportMenu(session: session, item: $exportItem) }
+                ToolbarItem(placement: .confirmationAction) { Button("Kapat") { dismiss() } }
+            }
+            .sheet(item: $exportItem) { ExportSheet(title: $0.title, text: $0.text, fileName: $0.fileName, header: $0.header) }
             .onAppear(perform: compute)
         }
     }

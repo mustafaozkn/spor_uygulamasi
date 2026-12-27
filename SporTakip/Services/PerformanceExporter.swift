@@ -14,7 +14,6 @@ enum PerformanceExporter {
         iso.formatOptions = [.withFullDate]
         let isoFull = ISO8601DateFormatter()
         func w(_ kg: Double?) -> Double? { kg.map { UnitFormat.roundForDisplay(unit.fromKg($0)) } }
-        func secs(_ t: TimeInterval) -> Int { Int(t.rounded()) }
 
         let active = ProgramImporter.activeProgram(context)
         var programDoc: ProgramDocument?
@@ -23,53 +22,7 @@ enum PerformanceExporter {
         }
 
         let sessions = HistoryService.finishedSessions(context).filter { $0.startedAt >= since }.reversed()
-        let sessionRows: [PerformanceExport.Session] = sessions.map { s in
-            let timing = s.timing
-            let adherence = s.planAdherence
-            // Set başına ölçülen dinlenme: önceki setin bitişi → bu setin başlangıcı (yalnızca başlatılan setlerde)
-            let allDone = s.exercises.flatMap { $0.sets.filter(\.isCompleted) }.compactMap { st in st.completedAt.map { (st, $0) } }
-                .sorted { $0.1 < $1.1 }
-            var restBefore: [UUID: Int] = [:]
-            for (i, pair) in allDone.enumerated() where i > 0 {
-                if let start = pair.0.startedAt {
-                    let gap = start.timeIntervalSince(allDone[i - 1].1)
-                    if gap >= 0 && gap <= 15 * 60 { restBefore[pair.0.uid] = secs(gap) }
-                }
-            }
-            return PerformanceExport.Session(
-                date: iso.string(from: s.startedAt), workout_id: s.dayId, workout_name: s.dayName,
-                program_version: s.programVersion, duration_minutes: s.endedAt.map { Int($0.timeIntervalSince(s.startedAt) / 60) },
-                exercises: s.sortedExercises.map { e in
-                    let ex = HistoryService.exercise(e.exerciseId, context)
-                    let equipment = PerformanceExport.EquipmentInfo(
-                        type: e.equipmentRaw, load_mode: e.loadModeRaw,
-                        seat_settings: (ex?.seatSettings).flatMap { $0.isEmpty ? nil : $0 },
-                        increment: ex.map { w($0.increment) } ?? nil,
-                        available_weights: (ex?.availableWeights).flatMap { $0.isEmpty ? nil : $0.compactMap { w($0) } },
-                        notes: (ex?.notes).flatMap { $0.isEmpty ? nil : $0 })
-                    return PerformanceExport.Exercise(
-                        exercise_id: e.exerciseId, name: e.name, target: e.targetText,
-                        substituted_for: e.replacedExerciseId,
-                        sets: e.sortedSets.map { st in
-                            PerformanceExport.SetRow(
-                                type: st.kindRaw, weight: w(st.weight), reps: st.reps, rir: st.rir,
-                                completed: st.isCompleted, reps_left: st.repsLeft, reps_right: st.repsRight,
-                                duration_seconds: st.durationSeconds,
-                                started_at: st.startedAt.map { isoFull.string(from: $0) }, completed_at: st.completedAt.map { isoFull.string(from: $0) },
-                                set_seconds: st.measuredDuration.map(secs), rest_before_seconds: restBefore[st.uid])
-                        },
-                        tracking: e.trackingRaw, per_side: e.perSide ? true : nil,
-                        planned_sets: e.plannedSetsForAdherence, skipped_sets: e.skippedSets, equipment: equipment)
-                },
-                category: s.category, started_at: isoFull.string(from: s.startedAt), ended_at: s.endedAt.map { isoFull.string(from: $0) },
-                planned_sets: adherence.planned, completed_sets: adherence.completed, skipped_sets: adherence.skipped,
-                timing: PerformanceExport.Timing(
-                    total_seconds: secs(timing.total), measured_set_seconds: secs(timing.setTime),
-                    measured_rest_seconds: secs(timing.rest), measured_transition_seconds: secs(timing.transition),
-                    unmeasured_gap_seconds: secs(timing.unmeasured), pause_seconds: secs(timing.pauses),
-                    measured_set_count: timing.measuredSetCount, measured_rest_count: timing.restCount,
-                    average_rest_seconds: timing.averageRest.map(secs), average_set_seconds: timing.averageSetTime.map(secs)))
-        }
+        let sessionRows: [PerformanceExport.Session] = sessions.map { sessionRow($0, context: context, unit: unit) }
 
         var ids: [String] = []
         for s in sessions { for e in s.sortedExercises where !ids.contains(e.exerciseId) { ids.append(e.exerciseId) } }
@@ -104,6 +57,61 @@ enum PerformanceExporter {
             ActivityExporter.fill(&export, days: days, context: context, now: now)
         }
         return (try? export.jsonString()) ?? "{}"
+    }
+
+    /// Tek bir antrenmanın dışa aktarım satırı (set süreleri, dinlenme, ekipman, plan uyumu).
+    static func sessionRow(_ s: WorkoutSession, context: ModelContext, unit: WeightUnit) -> PerformanceExport.Session {
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withFullDate]
+        let isoFull = ISO8601DateFormatter()
+        func w(_ kg: Double?) -> Double? { kg.map { UnitFormat.roundForDisplay(unit.fromKg($0)) } }
+        func secs(_ t: TimeInterval) -> Int { Int(t.rounded()) }
+
+        let timing = s.timing
+        let adherence = s.planAdherence
+        // Set başına ölçülen dinlenme: önceki setin bitişi → bu setin başlangıcı (yalnızca başlatılan setlerde)
+        let allDone = s.exercises.flatMap { $0.sets.filter(\.isCompleted) }.compactMap { st in st.completedAt.map { (st, $0) } }
+            .sorted { $0.1 < $1.1 }
+        var restBefore: [UUID: Int] = [:]
+        for (i, pair) in allDone.enumerated() where i > 0 {
+            if let start = pair.0.startedAt {
+                let gap = start.timeIntervalSince(allDone[i - 1].1)
+                if gap >= 0 && gap <= 15 * 60 { restBefore[pair.0.uid] = secs(gap) }
+            }
+        }
+        return PerformanceExport.Session(
+            date: iso.string(from: s.startedAt), workout_id: s.dayId, workout_name: s.dayName,
+            program_version: s.programVersion, duration_minutes: s.endedAt.map { Int($0.timeIntervalSince(s.startedAt) / 60) },
+            exercises: s.sortedExercises.map { e in
+                let ex = HistoryService.exercise(e.exerciseId, context)
+                let equipment = PerformanceExport.EquipmentInfo(
+                    type: e.equipmentRaw, load_mode: e.loadModeRaw,
+                    seat_settings: (ex?.seatSettings).flatMap { $0.isEmpty ? nil : $0 },
+                    increment: ex.map { w($0.increment) } ?? nil,
+                    available_weights: (ex?.availableWeights).flatMap { $0.isEmpty ? nil : $0.compactMap { w($0) } },
+                    notes: (ex?.notes).flatMap { $0.isEmpty ? nil : $0 })
+                return PerformanceExport.Exercise(
+                    exercise_id: e.exerciseId, name: e.name, target: e.targetText,
+                    substituted_for: e.replacedExerciseId,
+                    sets: e.sortedSets.map { st in
+                        PerformanceExport.SetRow(
+                            type: st.kindRaw, weight: w(st.weight), reps: st.reps, rir: st.rir,
+                            completed: st.isCompleted, reps_left: st.repsLeft, reps_right: st.repsRight,
+                            duration_seconds: st.durationSeconds,
+                            started_at: st.startedAt.map { isoFull.string(from: $0) }, completed_at: st.completedAt.map { isoFull.string(from: $0) },
+                            set_seconds: st.measuredDuration.map(secs), rest_before_seconds: restBefore[st.uid])
+                    },
+                    tracking: e.trackingRaw, per_side: e.perSide ? true : nil,
+                    planned_sets: e.plannedSetsForAdherence, skipped_sets: e.skippedSets, equipment: equipment)
+            },
+            category: s.category, started_at: isoFull.string(from: s.startedAt), ended_at: s.endedAt.map { isoFull.string(from: $0) },
+            planned_sets: adherence.planned, completed_sets: adherence.completed, skipped_sets: adherence.skipped,
+            timing: PerformanceExport.Timing(
+                total_seconds: secs(timing.total), measured_set_seconds: secs(timing.setTime),
+                measured_rest_seconds: secs(timing.rest), measured_transition_seconds: secs(timing.transition),
+                unmeasured_gap_seconds: secs(timing.unmeasured), pause_seconds: secs(timing.pauses),
+                measured_set_count: timing.measuredSetCount, measured_rest_count: timing.restCount,
+                average_rest_seconds: timing.averageRest.map(secs), average_set_seconds: timing.averageSetTime.map(secs)))
     }
 }
 
@@ -257,6 +265,16 @@ enum PromptTemplates {
 
     static let activityNote = """
     Veride "daily_activity" bölümü varsa: günlük adımlar (Apple Health ve manuel tahmini ayrı), aktiviteler, tahmini enerji harcaması (estimated_tdee_kcal) ve günlük kalori hedefi bulunur. Bunlar tahmindir; "energy_model" hangi kaynakların ve kuralların kullanıldığını açıklar. Programı planlarken haftalık aktivite yükünü (ör. voleybol günleri) ve kalori hedefini de dikkate al.
+
+    """
+
+    static let sessionIntro = """
+    Aşağıda kişisel fitness uygulamamdan dışa aktardığım TEK bir antrenmanın kaydı var. Bu antrenmanı analiz et:
+    - Her hareket için performansı hedef tekrar aralığı ve RIR ile karşılaştır; "previous_*" alanlarıyla bir önceki kayda göre ilerleme var mı söyle.
+    - Yorgunluk belirtilerini (setler arası tekrar düşüşü, RIR) ve dinlenme sürelerini değerlendir. Yalnızca "measured_" ile başlayan süreler ve set_seconds / rest_before_seconds gerçek ölçümdür.
+    - "skipped_sets" yapılmayan setlerdir; "substituted_for" programdaki hareketin yerine yapılan hareketi gösterir.
+    - Bir sonraki antrenman için hareket bazında net ağırlık/tekrar önerisi ver ("equipment" kullanılabilir ağırlıkları gösterir).
+    Kısa ve maddeler halinde yanıtla.
 
     """
 

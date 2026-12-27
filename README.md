@@ -142,6 +142,8 @@ Amaç, o gün beslenmeyle alınması gereken kaloriyi tahmin etmektir. Ekranın 
 - Tam yedek alma / geri yükleme (geri yükleme öncesi otomatik güvenlik kopyası)
 - ChatGPT için son N günün performans verisini dışa aktarma + hazır prompt
   (isteğe bağlı olarak profil, günlük adım/aktivite, tahmini enerji ve kalori hedefi; varsayılan kapalı)
+- Tek antrenman dışa aktarma: Geçmiş → antrenman → **Dışa aktar** (veya satıra uzun bas / sağa kaydır,
+  ya da antrenman bitiş özetinden). ChatGPT analiz metni, JSON veya set bazlı CSV tablo
 - Yedek formatı v3: profil, manuel adım ve aktiviteler dahil (Apple Health önbelleği yedeğe yazılmaz)
 - Açık / koyu / sistem teması, kg / lb birimi (veri her zaman kg saklanır)
 - Kaydetme hataları kullanıcıya bildirilir

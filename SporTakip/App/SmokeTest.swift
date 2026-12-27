@@ -68,6 +68,7 @@ enum IntegrationTests {
         ("dinlenme sayacı kalıcılığı", { try IntegrationTests.restTimerPersistence($0, $1) }),
         ("yedek gidiş-dönüş (v1/v2 uyumu)", { try IntegrationTests.backupRoundtrip($0, $1) }),
         ("performans dışa aktarımı", { try IntegrationTests.performanceExport($0, $1) }),
+        ("tek antrenman dışa aktarımı", { try IntegrationTests.sessionExport($0, $1) }),
         ("manuel adım: geçmiş gün ekle/düzenle/sil", { try IntegrationTests.manualStepsPastDay($0, $1) }),
         ("geçmiş tarihli ve planlanan aktivite", { try IntegrationTests.pastAndPlannedActivities($0, $1) }),
         ("antrenmandan aktivite kaydı", { try IntegrationTests.workoutActivityRecord($0, $1) }),
@@ -693,6 +694,57 @@ enum IntegrationTests {
         let summary = (obj["exercise_summaries"] as? [[String: Any]])?.first { $0["exercise_id"] as? String == "leg_press" }
         c.check(summary?["progression_decision"] as? String != nil, "ilerleme kararı")
         c.check((summary?["progression_reasons"] as? [String])?.isEmpty == false, "ilerleme gerekçeleri")
+    }
+
+    static func sessionExport(_ ctx: ModelContext, _ c: Checker) throws {
+        let program = try sampleProgram(ctx)
+        let service = WorkoutService(context: ctx)
+        // 1. antrenman: 100 × 10, 100 × 9
+        let s1 = service.start(day: program.days[0])
+        let w1 = s1.sortedExercises[0].sortedSets.filter { $0.kind == .working }
+        w1[0].weight = 100; w1[0].reps = 10; _ = service.complete(w1[0])
+        w1[1].weight = 100; w1[1].reps = 9; _ = service.complete(w1[1])
+        service.finish(s1, at: s1.startedAt.addingTimeInterval(1800))
+        s1.startedAt = s1.startedAt.addingTimeInterval(-3 * 86400); s1.endedAt = s1.startedAt.addingTimeInterval(1800)
+        // 2. antrenman (aynı gün A): 105 × 10, 105 × 8, not
+        let s2 = service.start(day: program.days[0])
+        let ex2 = s2.sortedExercises[0]
+        let w2 = ex2.sortedSets.filter { $0.kind == .working }
+        w2[0].weight = 105; w2[0].reps = 10; w2[0].rir = 1; _ = service.complete(w2[0])
+        w2[1].weight = 105; w2[1].reps = 8; _ = service.complete(w2[1])
+        s2.notes = "Diz biraz ağrıdı, \"dikkat\""
+        service.finish(s2, at: s2.startedAt.addingTimeInterval(1500))
+        _ = Persistence.save(ctx)
+
+        guard let obj = try JSONSerialization.jsonObject(with: Data(SessionExporter.json(s2, context: ctx).utf8)) as? [String: Any]
+        else { throw TestFailure("JSON değil") }
+        c.check(obj["export_type"] as? String == "single_session", "dışa aktarım türü")
+        c.check(obj["daily_activity"] == nil && obj["profile"] == nil, "sağlık verisi yok")
+        c.check(obj["notes"] as? String == "Diz biraz ağrıdı, \"dikkat\"", "not dışa aktarılır")
+        let sess = obj["session"] as? [String: Any]
+        c.check((sess?["exercises"] as? [[String: Any]])?.count == s2.exercises.count, "bütün hareketler")
+        let totals = obj["totals"] as? [String: Any]
+        c.check(totals?["working_sets"] as? Int == 2 && totals?["total_reps"] as? Int == 18, "toplamlar: \(String(describing: totals))")
+        let an = (obj["exercise_analysis"] as? [[String: Any]])?.first { $0["exercise_id"] as? String == ex2.exerciseId }
+        c.check(an?["previous_date"] as? String != nil, "önceki kayıt tarihi")
+        c.check((an?["previous_sets"] as? [[String: Any]])?.count == 2, "önceki setler")
+        c.near(an?["estimated_1rm"] as? Double, 140, "tahmini 1RM (105×10)", tol: 0.11)
+        c.near(an?["previous_estimated_1rm"] as? Double, 133.3, "önceki 1RM (100×10)", tol: 0.11)
+        c.check(an?["is_estimated_1rm_record"] as? Bool == true, "1RM rekoru")
+        c.check(an?["next_decision"] as? String != nil, "sonraki öneri")
+        // Önceki antrenmanın dışa aktarımı sonraki antrenmanı "önceki" saymamalı
+        let old = try JSONSerialization.jsonObject(with: Data(SessionExporter.json(s1, context: ctx).utf8)) as? [String: Any]
+        let oldAn = (old?["exercise_analysis"] as? [[String: Any]])?.first { $0["exercise_id"] as? String == ex2.exerciseId }
+        c.check(oldAn?["previous_date"] == nil, "ilk antrenmanda önceki kayıt olmamalı")
+
+        let csv = SessionExporter.export(s2, format: .csv, context: ctx)
+        let lines = csv.split(separator: "\n")
+        c.check(lines.first?.hasPrefix("date,workout,exercise_order") == true, "CSV başlığı")
+        c.check(lines.count == 1 + s2.exercises.reduce(0) { $0 + $1.sets.count }, "CSV satır sayısı: \(lines.count)")
+        c.check(lines.contains { $0.contains(",105,kg,10,") }, "CSV set satırı")
+        let gpt = SessionExporter.export(s2, format: .chatgpt, context: ctx)
+        c.check(gpt.hasPrefix("Aşağıda") && gpt.contains("\"single_session\""), "ChatGPT metni")
+        c.check(SessionExporter.fileName(s2, format: .csv).hasSuffix(".csv"), "dosya adı")
     }
 
     // MARK: 12) Manuel adımlar

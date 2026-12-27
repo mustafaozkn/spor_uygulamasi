@@ -18,6 +18,7 @@ struct HistoryView: View {
     @Query(sort: \WorkoutSession.startedAt, order: .reverse) private var sessions: [WorkoutSession]
     @State private var grouping: HistoryGrouping = .week
     @State private var toDelete: WorkoutSession?
+    @State private var exportItem: ExportItem?
 
     private struct HistoryGroup: Identifiable {
         var id: Date
@@ -66,6 +67,21 @@ struct HistoryView: View {
                         if grouping != .day { summaryRow(g.sessions) }
                         ForEach(g.sessions) { s in
                             NavigationLink(value: s) { row(s) }
+                                .contextMenu {
+                                    Section("Dışa aktar") {
+                                        ForEach(SessionExporter.Format.allCases) { f in
+                                            Button { exportItem = SessionExporter.item(s, format: f, context: context) } label: {
+                                                Label(f.title, systemImage: f.systemImage)
+                                            }
+                                        }
+                                    }
+                                }
+                                .swipeActions(edge: .leading) {
+                                    Button { exportItem = SessionExporter.item(s, format: .chatgpt, context: context) } label: {
+                                        Label("Dışa aktar", systemImage: "square.and.arrow.up")
+                                    }
+                                    .tint(.blue)
+                                }
                                 .swipeActions {
                                     Button(role: .destructive) { toDelete = s } label: { Label("Sil", systemImage: "trash") }
                                 }
@@ -77,6 +93,7 @@ struct HistoryView: View {
             }
             .navigationTitle("Geçmiş")
             .navigationDestination(for: WorkoutSession.self) { SessionDetailView(session: $0) }
+            .sheet(item: $exportItem) { ExportSheet(title: $0.title, text: $0.text, fileName: $0.fileName, header: $0.header) }
             .alert("Antrenman silinsin mi?", isPresented: Binding(get: { toDelete != nil }, set: { if !$0 { toDelete = nil } })) {
                 Button("Sil", role: .destructive) {
                     if let s = toDelete { context.delete(s); Persistence.save(context) }
@@ -125,6 +142,7 @@ struct SessionDetailView: View {
     @Bindable var session: WorkoutSession
     @Environment(\.modelContext) private var context
     @State private var editing = false
+    @State private var exportItem: ExportItem?
 
     var body: some View {
         List {
@@ -174,7 +192,11 @@ struct SessionDetailView: View {
         }
         .navigationTitle(session.dayName)
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(item: $exportItem) { ExportSheet(title: $0.title, text: $0.text, fileName: $0.fileName, header: $0.header) }
         .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                SessionExportMenu(session: session, item: $exportItem)
+            }
             ToolbarItem(placement: .primaryAction) {
                 NavigationLink {
                     WorkoutSessionView(session: session, isLive: false)
@@ -183,5 +205,25 @@ struct SessionDetailView: View {
                 } label: { Text("Düzenle") }
             }
         }
+    }
+}
+
+/// Tek antrenman dışa aktarma menüsü (ChatGPT metni, JSON, CSV)
+struct SessionExportMenu: View {
+    var session: WorkoutSession
+    @Binding var item: ExportItem?
+    @Environment(\.modelContext) private var context
+
+    var body: some View {
+        Menu {
+            ForEach(SessionExporter.Format.allCases) { f in
+                Button { item = SessionExporter.item(session, format: f, context: context) } label: {
+                    Label(f.title, systemImage: f.systemImage)
+                }
+            }
+        } label: {
+            Label("Dışa aktar", systemImage: "square.and.arrow.up")
+        }
+        .accessibilityIdentifier("sessionExportMenu")
     }
 }

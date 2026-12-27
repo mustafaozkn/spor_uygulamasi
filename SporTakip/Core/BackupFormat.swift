@@ -447,3 +447,115 @@ public struct PerformanceExport: Codable {
         return String(decoding: try e.encode(self), as: UTF8.self)
     }
 }
+
+// MARK: - Tek antrenman dışa aktarımı
+
+/// Geçmişteki tek bir antrenmanın analiz için dışa aktarımı. Uygulama hiçbir yere göndermez;
+/// kullanıcı metni kopyalar veya dosya olarak paylaşır.
+public struct SessionExport: Codable {
+    public var export_type = "single_session"
+    public var schema_version = "1.3"
+    public var generated_at: String
+    public var weight_unit: String
+    public var session: PerformanceExport.Session
+    public var totals: Totals
+    /// O tarihteki (veya öncesindeki en yakın) vücut ağırlığı
+    public var body_weight: Double?
+    public var notes: String?
+    public var exercise_analysis: [ExerciseAnalysis]
+
+    public init(generated_at: String, weight_unit: String, session: PerformanceExport.Session, totals: Totals,
+                body_weight: Double?, notes: String?, exercise_analysis: [ExerciseAnalysis]) {
+        self.generated_at = generated_at; self.weight_unit = weight_unit; self.session = session
+        self.totals = totals; self.body_weight = body_weight; self.notes = notes; self.exercise_analysis = exercise_analysis
+    }
+
+    public struct Totals: Codable {
+        public var working_sets: Int
+        public var warmup_sets: Int
+        public var total_reps: Int
+        public var volume: Double
+        public init(working_sets: Int, warmup_sets: Int, total_reps: Int, volume: Double) {
+            self.working_sets = working_sets; self.warmup_sets = warmup_sets; self.total_reps = total_reps; self.volume = volume
+        }
+    }
+
+    /// Hareket bazında bu antrenman ile bir önceki kaydın karşılaştırması
+    public struct ExerciseAnalysis: Codable {
+        public var exercise_id: String
+        public var name: String
+        public var best_set: String?
+        public var estimated_1rm: Double?
+        public var volume: Double
+        public var previous_date: String?
+        public var previous_sets: [PerformanceExport.SetRow]?
+        public var previous_estimated_1rm: Double?
+        public var previous_volume: Double?
+        /// Bu antrenmandan önceki en iyi tahmini 1RM (bütün geçmiş)
+        public var prior_best_estimated_1rm: Double?
+        public var is_estimated_1rm_record: Bool?
+        /// Bu antrenmandaki performansa göre bir sonraki öneri
+        public var next_suggestion: String?
+        public var next_decision: String?
+        public var next_suggested_weight: Double?
+        public init(exercise_id: String, name: String, best_set: String? = nil, estimated_1rm: Double? = nil, volume: Double = 0,
+                    previous_date: String? = nil, previous_sets: [PerformanceExport.SetRow]? = nil,
+                    previous_estimated_1rm: Double? = nil, previous_volume: Double? = nil,
+                    prior_best_estimated_1rm: Double? = nil, is_estimated_1rm_record: Bool? = nil,
+                    next_suggestion: String? = nil, next_decision: String? = nil, next_suggested_weight: Double? = nil) {
+            self.exercise_id = exercise_id; self.name = name; self.best_set = best_set; self.estimated_1rm = estimated_1rm
+            self.volume = volume; self.previous_date = previous_date; self.previous_sets = previous_sets
+            self.previous_estimated_1rm = previous_estimated_1rm; self.previous_volume = previous_volume
+            self.prior_best_estimated_1rm = prior_best_estimated_1rm; self.is_estimated_1rm_record = is_estimated_1rm_record
+            self.next_suggestion = next_suggestion; self.next_decision = next_decision; self.next_suggested_weight = next_suggested_weight
+        }
+    }
+
+    public func jsonString() throws -> String {
+        let e = JSONEncoder()
+        e.outputFormatting = [.prettyPrinted, .withoutEscapingSlashes]
+        return String(decoding: try e.encode(self), as: UTF8.self)
+    }
+}
+
+/// Tek antrenmanın set bazlı CSV tablosu (Numbers, Excel, Google Sheets, pandas).
+/// Ayırıcı virgül, ondalık nokta; metin alanları tırnak içinde.
+public enum SessionCSV {
+    public static let header = ["date", "workout", "exercise_order", "exercise_id", "exercise", "substituted_for",
+                                "set_no", "set_type", "completed", "weight", "weight_unit", "reps", "reps_left", "reps_right",
+                                "duration_seconds", "rir", "estimated_1rm", "set_seconds", "rest_before_seconds", "target"]
+
+    public static func make(_ s: PerformanceExport.Session, unit: String) -> String {
+        var lines = [header.joined(separator: ",")]
+        for (ei, e) in s.exercises.enumerated() {
+            var working = 0, warmup = 0
+            for st in e.sets {
+                let no: String
+                if st.type == "warmup" { warmup += 1; no = "W\(warmup)" } else { working += 1; no = "\(working)" }
+                var e1rm: Double?
+                if st.type != "warmup", st.completed != false, let w = st.weight, let r = st.reps, w > 0, r > 0 {
+                    e1rm = (Metrics.estimatedOneRepMax(weight: w, reps: r) * 10).rounded() / 10
+                }
+                let cells: [String] = [
+                    s.date, quote(s.workout_name), "\(ei + 1)", quote(e.exercise_id), quote(e.name), quote(e.substituted_for ?? ""),
+                    no, st.type, (st.completed ?? true) ? "1" : "0", num(st.weight), unit, int(st.reps), int(st.reps_left),
+                    int(st.reps_right), int(st.duration_seconds), num(st.rir), num(e1rm), int(st.set_seconds),
+                    int(st.rest_before_seconds), quote(e.target),
+                ]
+                lines.append(cells.joined(separator: ","))
+            }
+        }
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    static func quote(_ s: String) -> String {
+        guard s.contains(where: { $0 == "," || $0 == "\"" || $0 == "\n" || $0 == ";" }) else { return s }
+        return "\"" + s.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+    }
+    static func num(_ v: Double?) -> String {
+        guard let v else { return "" }
+        if v == v.rounded() { return String(Int(v)) }
+        return String((v * 100).rounded() / 100)
+    }
+    static func int(_ v: Int?) -> String { v.map(String.init) ?? "" }
+}

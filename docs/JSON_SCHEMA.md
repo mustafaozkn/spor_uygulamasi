@@ -171,6 +171,25 @@ Ayarlar → ChatGPT → *Performans verilerimi dışa aktar* seçeneği şu yap�
   eski kayıtlar için tahmini değer ölçüm gibi gösterilmez.
 * `skipped_sets`: programda planlanıp yapılmayan çalışma setleri.
 
+### Tek antrenman dışa aktarımı (`export_type: "single_session"`)
+
+Geçmiş → antrenman → **Dışa aktar** ile tek bir antrenman üç biçimde alınır:
+
+* **ChatGPT ile analiz:** analiz isteği + aşağıdaki JSON.
+* **JSON:** `session` (yukarıdaki `sessions[]` öğesiyle aynı yapı), `totals`
+  (`working_sets`, `warmup_sets`, `total_reps`, `volume`), `body_weight` (o güne kadarki son ölçüm),
+  `notes` ve hareket başına `exercise_analysis[]`:
+  `best_set`, `estimated_1rm` (Epley), `volume`, `previous_date`, `previous_sets`,
+  `previous_estimated_1rm`, `previous_volume` (bu antrenmandan **önceki** son kayıt),
+  `prior_best_estimated_1rm`, `is_estimated_1rm_record`, `next_suggestion`, `next_decision`,
+  `next_suggested_weight` (bu antrenman dahil son kayıtlara göre öneri).
+* **CSV:** her satır bir set. Sütunlar: `date, workout, exercise_order, exercise_id, exercise,
+  substituted_for, set_no (W1 = ısınma), set_type, completed (1/0), weight, weight_unit, reps,
+  reps_left, reps_right, duration_seconds, rir, estimated_1rm, set_seconds, rest_before_seconds, target`.
+  Ayırıcı virgül, ondalık nokta.
+
+Sağlık verisi (adım, enerji) tek antrenman dışa aktarımına eklenmez.
+
 ### Aktivite ve enerji bölümü (1.2+, isteğe bağlı)
 
 Ayarlar → ChatGPT → **Aktivite ve enerji verilerini ekle** açıksa dışa aktarıma şu alanlar eklenir.
